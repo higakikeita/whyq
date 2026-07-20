@@ -66,8 +66,12 @@ def normalize_severity(sev):
     if not sev:
         return "UNKNOWN"
     s = str(sev).upper()
-    # Trivy misconfig uses these already; other tools may vary — map the obvious.
-    aliases = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW", "NONE": "LOW"}
+    # Trivy misconfig uses CRITICAL/HIGH/... already; other tools' scales are
+    # mapped here. Falco priorities: Emergency>Alert>Critical>Error>Warning>
+    # Notice>Informational>Debug.
+    aliases = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW", "NONE": "LOW",
+               "EMERGENCY": "CRITICAL", "ALERT": "CRITICAL",
+               "NOTICE": "LOW", "INFORMATIONAL": "LOW", "DEBUG": "LOW"}
     s = aliases.get(s, s)
     return s if s in SEVERITY_ORDER else "UNKNOWN"
 
@@ -86,7 +90,19 @@ def detect_format(data):
             return "trivy"
         if "Results" in data and isinstance(data["Results"], list):
             return "trivy"
+        # Falco single event: {"rule": ..., "priority": ..., "output": ...}
+        if _looks_falco(data):
+            return "falco"
+    if isinstance(data, list) and data:
+        # Falco JSONL / array of events
+        if isinstance(data[0], dict) and _looks_falco(data[0]):
+            return "falco"
     return None
+
+
+def _looks_falco(obj):
+    return ("rule" in obj and "priority" in obj
+            and ("output" in obj or "output_fields" in obj))
 
 
 PARSERS = {}
@@ -162,6 +178,60 @@ def parse_trivy(data):
 
 
 # ---------------------------------------------------------------------------
+# Falco parser (second format — the "one grammar across tools" proof)
+# ---------------------------------------------------------------------------
+# A different tool, a different domain (runtime, not scan), lands in the exact
+# same normalized finding and flows through the same output builder. That is
+# the minimal demonstration of whyq's cross-tool wedge.
+
+@parser("falco")
+def parse_falco(data):
+    """Falco JSON (`json_output: true`), as a single event, an array, or the
+    newline-delimited JSONL that Falco writes to a file/stdout."""
+    events = data if isinstance(data, list) else [data]
+    findings = []
+    for e in events:
+        if not isinstance(e, dict) or "rule" not in e:
+            continue
+        of = e.get("output_fields") or {}
+        # Pull the fields an engineer actually triages on, when present.
+        proc = of.get("proc.name") or of.get("proc.cmdline")
+        subject = e.get("rule", "unknown rule")
+        findings.append(finding(
+            tool="falco", kind="runtime_event",
+            ident=e.get("rule", "UNKNOWN"),
+            title=e.get("rule") or (e.get("output", "")[:120]),
+            severity=e.get("priority"),
+            subject=subject,
+            refs=_falco_refs(e.get("tags") or []),
+            extra={
+                "output": e.get("output"),
+                "source": e.get("source"),
+                "priority": e.get("priority"),
+                "proc": proc,
+                "proc_cmdline": of.get("proc.cmdline"),
+                "user": of.get("user.name"),
+                "container": of.get("container.id") or of.get("container.name"),
+                "fd_name": of.get("fd.name"),
+                "tags": e.get("tags") or [],
+            },
+        ))
+    return findings
+
+
+def _falco_refs(tags):
+    """Turn MITRE ATT&CK tags into authoritative links — deterministic, no
+    guessing: only tags of the exact shape `mitre_*` / `T1234[.001]` map."""
+    refs = []
+    for t in tags:
+        ts = str(t)
+        if ts.upper().startswith("T") and ts[1:].split(".")[0].isdigit():
+            tid = ts.upper().replace(".", "/")
+            refs.append(f"https://attack.mitre.org/techniques/{tid}/")
+    return refs[:3]
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -199,6 +269,13 @@ class TemplateExplainer:
             return (f"A secret appears to be committed in {f['subject']}"
                     + (f" (line {f['extra'].get('line')})" if f['extra'].get('line') else "")
                     + ". Treat any exposed credential as already compromised.")
+        if f["kind"] == "runtime_event":
+            proc = f["extra"].get("proc")
+            who = f"'{proc}'" if proc else "a process"
+            return (f"At runtime, Falco saw {who} do something the rule "
+                    f"'{f['subject']}' flags as suspicious — this already happened "
+                    f"on a live host, so it's a signal to investigate, not a static "
+                    f"risk to schedule.")
         return "This finding was reported by the scanner; see references."
 
     def _check(self, f):
@@ -213,6 +290,18 @@ class TemplateExplainer:
         if f["kind"] == "secret":
             return ("Rotate the credential first, then purge it from history. "
                     "Assume it has already been scraped.")
+        if f["kind"] == "runtime_event":
+            cmd = f["extra"].get("proc_cmdline")
+            container = f["extra"].get("container")
+            bits = []
+            if cmd:
+                bits.append(f"the exact command (`{cmd}`)")
+            if container:
+                bits.append(f"which container it ran in ({container})")
+            tail = (" — check " + ", ".join(bits)) if bits else ""
+            return (f"Decide whether this was expected activity or an intrusion"
+                    + tail + ". Correlate with who/what triggered it before "
+                    "isolating or killing anything.")
         return "Review the finding against your environment before acting."
 
 
@@ -326,6 +415,12 @@ def build_fix(f):
     if f["kind"] == "secret":
         return {"note": "Rotate the credential, then remove it from history "
                         "(e.g. git filter-repo / BFG)."}
+    if f["kind"] == "runtime_event":
+        # Runtime detection is not a patch — the "fix" is triage/response, and
+        # whyq deliberately does not automate response actions.
+        return {"note": "Runtime signal, not a patch: triage the process/"
+                        "container and respond (isolate/kill) only after "
+                        "confirming it's malicious."}
     return {"note": "See references."}
 
 
@@ -387,9 +482,29 @@ def render_json(explanations):
 
 def load(path):
     if path == "-":
-        return json.load(sys.stdin)
-    with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+        raw = sys.stdin.read()
+    else:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+    return parse_json_or_jsonl(raw)
+
+
+def parse_json_or_jsonl(raw):
+    """Parse standard JSON, or newline-delimited JSON (JSONL) — the format Falco
+    writes to a file. Falls back to JSONL only when whole-file JSON fails, so a
+    normal JSON document is never misread."""
+    raw = raw.strip()
+    if not raw:
+        raise json.JSONDecodeError("empty input", raw, 0)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        events = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if line:
+                events.append(json.loads(line))  # propagate if this isn't JSONL
+        return events
 
 
 def cmd_explain(args):

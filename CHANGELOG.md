@@ -6,6 +6,11 @@
 - `whyq explain <file>` — the understanding layer of detect → understand → fix.
 - Trivy JSON parser (vulnerabilities, misconfigurations, secrets) with format
   auto-detection.
+- Falco parser (runtime events) — accepts a single event, an array, or the
+  newline-delimited JSONL Falco writes to disk; Falco priorities map to the
+  shared severity scale and MITRE ATT&CK tags become reference links. Proves
+  the cross-tool wedge: a scan finding and a runtime event share one
+  normalized shape and one six-field output.
 - Six-field output (何が/なぜ/危険度/確認/修正/参考) in human text and
   machine-readable JSON (`--format json`), shaped for remedify to consume.
 - Deterministic core (parse / severity / fix / refs) separated from an

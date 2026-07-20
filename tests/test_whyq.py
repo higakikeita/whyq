@@ -57,6 +57,58 @@ class TestTrivyParser(unittest.TestCase):
         self.assertEqual(len(vuln["refs"]), len(set(vuln["refs"])))
 
 
+class TestFalcoParser(unittest.TestCase):
+    def setUp(self):
+        # examples/falco.json is JSONL — load() must handle it
+        self.findings = whyq.parse_falco(whyq.load(
+            os.path.join(EXAMPLES, "falco.json")))
+
+    def test_jsonl_loads_all_events(self):
+        self.assertEqual(len(self.findings), 3)
+
+    def test_detected_as_falco(self):
+        data = whyq.load(os.path.join(EXAMPLES, "falco.json"))
+        self.assertEqual(whyq.detect_format(data), "falco")
+
+    def test_same_normalized_shape_as_trivy(self):
+        # the cross-tool proof: identical finding shape, different source tool
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+            self.assertEqual(f["kind"], "runtime_event")
+            self.assertEqual(f["tool"], "falco")
+
+    def test_priority_mapped_to_severity(self):
+        by_rule = {f["subject"]: f["severity"] for f in self.findings}
+        self.assertEqual(by_rule["Terminal shell in container"], "CRITICAL")
+        self.assertEqual(by_rule["Read sensitive file untrusted"], "MEDIUM")   # Warning
+        self.assertEqual(by_rule["Unexpected outbound connection"], "LOW")     # Notice
+
+    def test_mitre_tags_become_refs(self):
+        shell = next(f for f in self.findings
+                     if f["subject"] == "Terminal shell in container")
+        self.assertIn("https://attack.mitre.org/techniques/T1059/", shell["refs"])
+
+    def test_runtime_event_fix_does_not_delegate(self):
+        f = self.findings[0]
+        fix = whyq.build_fix(f)
+        self.assertNotIn("delegate", fix)
+        self.assertIn("note", fix)
+
+
+class TestJsonlLoader(unittest.TestCase):
+    def test_plain_json_still_parsed(self):
+        self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})
+
+    def test_jsonl_parsed_to_list(self):
+        out = whyq.parse_json_or_jsonl('{"a": 1}\n{"b": 2}\n')
+        self.assertEqual(out, [{"a": 1}, {"b": 2}])
+
+    def test_empty_raises(self):
+        with self.assertRaises(json.JSONDecodeError):
+            whyq.parse_json_or_jsonl("   ")
+
+
 class TestSeverity(unittest.TestCase):
     def test_ordering_critical_first(self):
         findings = whyq.sort_findings(whyq.parse_trivy(load_example("trivy.json")))

@@ -7,7 +7,7 @@
 
 > **The artifact translator.** You already ran the scanner — whyq explains the file it left behind, offline, one grammar across every tool.
 
-`whyq explain <file>` reads a security/IaC tool's **output file** — `trivy.json` today, `falco.json`/plan JSON next — and returns six things for every finding:
+`whyq explain <file>` reads a security/IaC tool's **output file** — `trivy.json` and `falco.json` today, plan JSON next — and returns six things for every finding:
 
 | 何が (what) | なぜ (why) | 危険度 (severity) | まず確認 (check) | 修正 (fix) | 参考 (refs) |
 |---|---|---|---|---|---|
@@ -86,8 +86,15 @@ The deterministic half — parse, severity, fix command, references — never to
 | Tool | Status |
 |---|---|
 | Trivy JSON (vulnerabilities · misconfigurations · secrets) | ✅ |
-| Falco JSON | 🚧 next |
+| Falco JSON / JSONL (runtime events; MITRE ATT&CK tags → refs) | ✅ |
 | Terraform plan JSON | planned |
+
+A scan finding and a runtime event — two different tools, two different domains — land in the **same normalized shape** and flow through the **same six-field output**. That is the cross-tool wedge, not a slogan:
+
+```bash
+whyq explain trivy.json     # vulnerabilities & misconfig
+whyq explain falco.json     # runtime events (JSONL, as Falco writes it)
+```
 
 Adding a format is a parser plus a detector — the normalized finding and every output path stay the same.
 
