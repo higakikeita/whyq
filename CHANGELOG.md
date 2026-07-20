@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.0] - 2026-07-20
+
+First release — the understanding layer, thin but real: two tools, one grammar.
 
 ### Added
 - `whyq explain <file>` — the understanding layer of detect → understand → fix.
