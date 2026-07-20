@@ -1,0 +1,17 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+- `whyq explain <file>` — the understanding layer of detect → understand → fix.
+- Trivy JSON parser (vulnerabilities, misconfigurations, secrets) with format
+  auto-detection.
+- Six-field output (何が/なぜ/危険度/確認/修正/参考) in human text and
+  machine-readable JSON (`--format json`), shaped for remedify to consume.
+- Deterministic core (parse / severity / fix / refs) separated from an
+  opt-in, BYO-key LLM layer (`--llm anthropic|ollama`); offline templates by
+  default so nothing leaves the machine.
+- remedify hand-off for OS-package vulnerabilities (no re-implementation of
+  distro-aware remediation).
+- Regression tests for the deterministic half; CI on Python 3.9 & 3.12 with
+  least-privilege permissions.

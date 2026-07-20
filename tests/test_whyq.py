@@ -1,0 +1,124 @@
+"""Regression tests for whyq's deterministic half.
+
+Mirrors remedify's canary philosophy: the LLM prose (why/check) is mocked with
+the offline template, so what these tests pin is the part that must never
+silently drift — format detection, the normalized-finding shape, severity
+ordering, and the remedify hand-off boundary. If a parser refactor starts
+dropping or mis-shaping findings, these go red instead of shipping a wrong
+explanation.
+"""
+
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import whyq  # noqa: E402
+
+EXAMPLES = os.path.join(os.path.dirname(__file__), "..", "examples")
+
+
+def load_example(name):
+    with open(os.path.join(EXAMPLES, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class TestFormatDetection(unittest.TestCase):
+    def test_detects_trivy(self):
+        self.assertEqual(whyq.detect_format(load_example("trivy.json")), "trivy")
+
+    def test_unknown_is_none(self):
+        self.assertIsNone(whyq.detect_format({"foo": "bar"}))
+        self.assertIsNone(whyq.detect_format([]))
+
+
+class TestTrivyParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_trivy(load_example("trivy.json"))
+
+    def test_finding_count(self):
+        # 2 vulnerabilities + 1 misconfiguration in the fixture
+        self.assertEqual(len(self.findings), 3)
+
+    def test_kinds(self):
+        kinds = sorted(f["kind"] for f in self.findings)
+        self.assertEqual(kinds, ["misconfiguration", "vulnerability", "vulnerability"])
+
+    def test_normalized_shape(self):
+        keys = {"tool", "kind", "id", "title", "severity",
+                "subject", "installed", "fixed", "refs", "extra"}
+        for f in self.findings:
+            self.assertEqual(set(f), keys)
+
+    def test_refs_deduped_primary_first(self):
+        vuln = next(f for f in self.findings if f["id"] == "CVE-2024-6119")
+        self.assertEqual(vuln["refs"][0], "https://avd.aquasec.com/nvd/cve-2024-6119")
+        self.assertEqual(len(vuln["refs"]), len(set(vuln["refs"])))
+
+
+class TestSeverity(unittest.TestCase):
+    def test_ordering_critical_first(self):
+        findings = whyq.sort_findings(whyq.parse_trivy(load_example("trivy.json")))
+        self.assertEqual(findings[0]["severity"], "CRITICAL")
+
+    def test_misconfig_severity_normalized(self):
+        # trivy misconfig already uses HIGH; alias mapping must not corrupt it
+        self.assertEqual(whyq.normalize_severity("HIGH"), "HIGH")
+        self.assertEqual(whyq.normalize_severity("ERROR"), "HIGH")
+        self.assertEqual(whyq.normalize_severity("bogus"), "UNKNOWN")
+
+
+class TestFixBoundary(unittest.TestCase):
+    """The remedify hand-off is a deliberate boundary (ADR-0006 / C-3)."""
+
+    def test_os_pkg_vuln_delegates_to_remedify(self):
+        f = next(f for f in whyq.parse_trivy(load_example("trivy.json"))
+                 if f["id"] == "CVE-2024-6119")
+        fix = whyq.build_fix(f)
+        self.assertEqual(fix["delegate"], "remedify")
+
+    def test_no_fix_available_does_not_delegate_command(self):
+        f = next(f for f in whyq.parse_trivy(load_example("trivy.json"))
+                 if f["id"] == "CVE-2023-45853")
+        fix = whyq.build_fix(f)
+        # still an os-pkg, so remedify owns it; but there is no upgrade command here
+        self.assertEqual(fix["delegate"], "remedify")
+
+
+class TestOutputSchema(unittest.TestCase):
+    def test_json_schema_stable(self):
+        findings = whyq.sort_findings(whyq.parse_trivy(load_example("trivy.json")))
+        explainer = whyq.TemplateExplainer()
+        expls = [whyq.build_explanation(f, explainer) for f in findings]
+        out = json.loads(whyq.render_json(expls))
+        self.assertEqual(out["whyq_version"], whyq.__version__)
+        for e in out["explanations"]:
+            self.assertEqual(
+                set(e),
+                {"id", "subject", "kind", "tool", "what", "why",
+                 "severity", "check", "fix", "refs"})
+
+    def test_min_severity_filter(self):
+        findings = whyq.parse_trivy(load_example("trivy.json"))
+        high_plus = [f for f in findings
+                     if whyq.SEVERITY_ORDER[f["severity"]]
+                     >= whyq.SEVERITY_ORDER["HIGH"]]
+        self.assertEqual(len(high_plus), 3)
+
+
+class TestExplainerFallback(unittest.TestCase):
+    def test_template_is_default(self):
+        self.assertIsInstance(whyq.make_explainer(None), whyq.TemplateExplainer)
+        self.assertIsInstance(whyq.make_explainer("template"),
+                              whyq.TemplateExplainer)
+
+    def test_http_explainer_selected_by_spec(self):
+        ex = whyq.make_explainer("ollama:llama3.2")
+        self.assertIsInstance(ex, whyq.HTTPExplainer)
+        self.assertEqual(ex.provider, "ollama")
+        self.assertEqual(ex.model, "llama3.2")
+
+
+if __name__ == "__main__":
+    unittest.main()

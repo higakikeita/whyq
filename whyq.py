@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""
+whyq - Translate any security/IaC tool's OUTPUT FILE into human language.
+
+    "k8sgpt reads your cluster. Holmes connects to your alerts.
+     whyq reads the file already sitting on your disk."
+
+You already ran the scanner. You have a trivy.json / falco.json / plan.json.
+whyq explains it — offline, no cluster, no connection, one grammar across tools:
+
+    what        何が       — what the finding actually is
+    why         なぜ       — why it matters (LLM or template)
+    severity    危険度     — how bad, normalized
+    check       まず確認   — what to verify first (LLM or template)
+    fix         修正       — the fix command (deterministic; OS pkgs -> remedify)
+    refs        参考URL    — authoritative advisories
+
+Usage:
+    whyq explain scan.json                 # human report (default)
+    whyq explain scan.json --format json   # machine-readable (remedify can eat this)
+    whyq explain scan.json --min-severity HIGH
+
+Design (mirrors remedify's "deterministic tool computes, AI explains"):
+  parser (per format) -> normalized Finding -> output builder.
+  The deterministic half (parse / severity / fix / refs) is regression-tested.
+  The human-language half (why / check) is an LLM layer that is OFF by default:
+  with no key it falls back to templates, so whyq runs fully offline and nothing
+  leaves your machine unless you opt in with --llm.
+
+Stdlib only. No dependencies.
+"""
+
+import argparse
+import json
+import os
+import sys
+
+__version__ = "0.1.0"
+
+SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
+
+
+# ---------------------------------------------------------------------------
+# Normalized finding
+# ---------------------------------------------------------------------------
+# Every parser, whatever the source tool, lands here. This single shape is the
+# "one grammar across tools" — add a parser, not a new output path.
+
+def finding(tool, kind, ident, title, severity, subject,
+            installed=None, fixed=None, refs=None, extra=None):
+    return {
+        "tool": tool,            # source tool: "trivy", "falco", ...
+        "kind": kind,            # "vulnerability" | "misconfiguration" | "secret"
+        "id": ident,             # CVE-... / rule id / check id
+        "title": title or "",
+        "severity": normalize_severity(severity),
+        "subject": subject,      # package name / resource / file — what it's about
+        "installed": installed,  # current version (vuln only)
+        "fixed": fixed,          # fixed version (vuln only)
+        "refs": refs or [],
+        "extra": extra or {},
+    }
+
+
+def normalize_severity(sev):
+    if not sev:
+        return "UNKNOWN"
+    s = str(sev).upper()
+    # Trivy misconfig uses these already; other tools may vary — map the obvious.
+    aliases = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW", "NONE": "LOW"}
+    s = aliases.get(s, s)
+    return s if s in SEVERITY_ORDER else "UNKNOWN"
+
+
+# ---------------------------------------------------------------------------
+# Format detection
+# ---------------------------------------------------------------------------
+# Auto-detect the source tool from the file's shape (remedify's philosophy:
+# you shouldn't have to tell the tool what it's already holding). Adding a
+# format means adding a detector + a parser; nothing else changes.
+
+def detect_format(data):
+    if isinstance(data, dict):
+        # Trivy: {"Results": [...], "SchemaVersion": N} / ArtifactName
+        if "Results" in data and ("SchemaVersion" in data or "ArtifactName" in data):
+            return "trivy"
+        if "Results" in data and isinstance(data["Results"], list):
+            return "trivy"
+    return None
+
+
+PARSERS = {}
+
+
+def parser(name):
+    def register(fn):
+        PARSERS[name] = fn
+        return fn
+    return register
+
+
+# ---------------------------------------------------------------------------
+# Trivy parser (first format — thin, extensible)
+# ---------------------------------------------------------------------------
+
+@parser("trivy")
+def parse_trivy(data):
+    """Trivy JSON (`trivy image|fs|rootfs ... --format json`).
+
+    Handles the three result classes Trivy emits: vulnerabilities, OS/IaC
+    misconfigurations, and secrets. Unknown classes are skipped, not guessed.
+    """
+    findings = []
+    for result in data.get("Results", []) or []:
+        target = result.get("Target") or result.get("Class") or "unknown"
+        cls = result.get("Class")
+
+        for v in result.get("Vulnerabilities", []) or []:
+            refs = []
+            if v.get("PrimaryURL"):
+                refs.append(v["PrimaryURL"])
+            refs.extend(r for r in (v.get("References") or []) if r not in refs)
+            findings.append(finding(
+                tool="trivy", kind="vulnerability",
+                ident=v.get("VulnerabilityID", "UNKNOWN"),
+                title=v.get("Title") or v.get("Description", "")[:120],
+                severity=v.get("Severity"),
+                subject=v.get("PkgName", target),
+                installed=v.get("InstalledVersion"),
+                fixed=v.get("FixedVersion"),
+                refs=refs[:5],
+                extra={"class": cls, "target": target,
+                       "pkg_type": result.get("Type")},
+            ))
+
+        for m in result.get("Misconfigurations", []) or []:
+            refs = [m["PrimaryURL"]] if m.get("PrimaryURL") else []
+            refs.extend(r for r in (m.get("References") or []) if r not in refs)
+            findings.append(finding(
+                tool="trivy", kind="misconfiguration",
+                ident=m.get("ID", "UNKNOWN"),
+                title=m.get("Title") or m.get("Description", "")[:120],
+                severity=m.get("Severity"),
+                subject=target,
+                refs=refs[:5],
+                extra={"class": cls, "target": target,
+                       "resolution": m.get("Resolution"),
+                       "message": m.get("Message")},
+            ))
+
+        for s in result.get("Secrets", []) or []:
+            findings.append(finding(
+                tool="trivy", kind="secret",
+                ident=s.get("RuleID", "UNKNOWN"),
+                title=s.get("Title", "exposed secret"),
+                severity=s.get("Severity"),
+                subject=target,
+                extra={"class": cls, "target": target,
+                       "line": s.get("StartLine")},
+            ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# LLM layer (BYO-key) — OFF by default. See module docstring.
+# ---------------------------------------------------------------------------
+# Contract: an explainer takes a finding and returns (why, check) as strings.
+# The deterministic parts (what/severity/fix/refs) never touch this — they are
+# computed and regression-tested independently, so the audit trail holds even
+# when the prose is model-generated.
+
+class TemplateExplainer:
+    """Deterministic, offline fallback. No network, no key. The default."""
+
+    name = "template"
+
+    def explain(self, f):
+        why = self._why(f)
+        check = self._check(f)
+        return why, check
+
+    def _why(self, f):
+        if f["kind"] == "vulnerability":
+            if f["fixed"]:
+                return (f"A known vulnerability ({f['id']}) affects "
+                        f"{f['subject']} {f['installed'] or ''}. "
+                        f"A fixed version ({f['fixed']}) is available, so this is "
+                        f"actionable now.")
+            return (f"A known vulnerability ({f['id']}) affects "
+                    f"{f['subject']}, but no fix is published yet — mitigation, "
+                    f"not patching, is the near-term lever.")
+        if f["kind"] == "misconfiguration":
+            msg = f["extra"].get("message")
+            detail = f": {msg.rstrip('.')}." if msg else "."
+            return (f"{f['subject']} is configured in a way flagged as insecure"
+                    + detail
+                    + " Misconfigurations are exploitable regardless of any CVE.")
+        if f["kind"] == "secret":
+            return (f"A secret appears to be committed in {f['subject']}"
+                    + (f" (line {f['extra'].get('line')})" if f['extra'].get('line') else "")
+                    + ". Treat any exposed credential as already compromised.")
+        return "This finding was reported by the scanner; see references."
+
+    def _check(self, f):
+        if f["kind"] == "vulnerability":
+            return (f"Confirm {f['subject']} is actually reachable in your "
+                    f"runtime path (not just present on disk), and check whether "
+                    f"the installed version {f['installed'] or ''} is really in use.")
+        if f["kind"] == "misconfiguration":
+            res = f["extra"].get("resolution")
+            return res or ("Verify whether this resource is exposed to untrusted "
+                           "networks or identities before changing it.")
+        if f["kind"] == "secret":
+            return ("Rotate the credential first, then purge it from history. "
+                    "Assume it has already been scraped.")
+        return "Review the finding against your environment before acting."
+
+
+class HTTPExplainer:
+    """BYO-key LLM explainer over stdlib urllib. Two providers for MVP:
+    Anthropic (env ANTHROPIC_API_KEY) and Ollama (local, no key).
+
+    We are honest about egress: this method sends the finding's metadata to the
+    endpoint you chose. It is never reached unless you pass --llm explicitly.
+    """
+
+    def __init__(self, provider, model=None):
+        self.provider = provider
+        self.name = provider
+        self.model = model
+        self._fallback = TemplateExplainer()
+
+    def explain(self, f):
+        prompt = (
+            "You are explaining a single security finding to an engineer who "
+            "already has the scan. Be concrete and short.\n"
+            f"Tool: {f['tool']}  Kind: {f['kind']}  ID: {f['id']}\n"
+            f"Subject: {f['subject']}  Severity: {f['severity']}\n"
+            f"Title: {f['title']}\n"
+            "Return exactly two lines:\n"
+            "WHY: <why this matters, one sentence>\n"
+            "CHECK: <the first thing to verify, one sentence>"
+        )
+        try:
+            text = self._call(prompt)
+            why = check = None
+            for line in text.splitlines():
+                if line.upper().startswith("WHY:"):
+                    why = line.split(":", 1)[1].strip()
+                elif line.upper().startswith("CHECK:"):
+                    check = line.split(":", 1)[1].strip()
+            if why and check:
+                return why, check
+        except Exception as e:  # noqa: BLE001 - never fail the report on LLM errors
+            sys.stderr.write(f"whyq: LLM call failed ({e}); using template.\n")
+        return self._fallback.explain(f)
+
+    def _call(self, prompt):
+        import urllib.request
+
+        if self.provider == "anthropic":
+            key = os.environ.get("ANTHROPIC_API_KEY")
+            if not key:
+                raise RuntimeError("ANTHROPIC_API_KEY not set")
+            body = json.dumps({
+                "model": self.model or "claude-haiku-4-5-20251001",
+                "max_tokens": 200,
+                "messages": [{"role": "user", "content": prompt}],
+            }).encode()
+            req = urllib.request.Request(
+                "https://api.anthropic.com/v1/messages", data=body,
+                headers={"content-type": "application/json",
+                         "x-api-key": key,
+                         "anthropic-version": "2023-06-01"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                out = json.load(r)
+            return "".join(b.get("text", "") for b in out.get("content", []))
+
+        if self.provider == "ollama":
+            body = json.dumps({
+                "model": self.model or "llama3.2",
+                "prompt": prompt, "stream": False,
+            }).encode()
+            host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+            req = urllib.request.Request(
+                f"{host}/api/generate", data=body,
+                headers={"content-type": "application/json"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.load(r).get("response", "")
+
+        raise RuntimeError(f"unknown provider: {self.provider}")
+
+
+def make_explainer(spec):
+    """spec: None/"template" -> offline; "anthropic[:model]" / "ollama[:model]"."""
+    if not spec or spec == "template":
+        return TemplateExplainer()
+    provider, _, model = spec.partition(":")
+    return HTTPExplainer(provider, model or None)
+
+
+# ---------------------------------------------------------------------------
+# Output builder (the 6 fields)
+# ---------------------------------------------------------------------------
+
+def build_fix(f):
+    """Deterministic fix guidance.
+
+    Boundary with remedify (ADR-0006 / whyq-dev C-3): whyq does NOT re-implement
+    vuln->fix command generation for OS packages. It hands off to remedify, which
+    owns distro-aware remediation. whyq stays the cross-tool *understanding* layer.
+    """
+    if f["kind"] == "vulnerability":
+        if f["extra"].get("class") == "os-pkgs" or f["extra"].get("pkg_type"):
+            return {"delegate": "remedify",
+                    "command": "remedify <scan.json>",
+                    "note": "OS-package remediation is remedify's job — "
+                            "it computes the exact distro-aware command."}
+        if f["fixed"]:
+            return {"command": f"upgrade {f['subject']} to {f['fixed']}",
+                    "note": "Application dependency — pin the fixed version."}
+        return {"note": "No fixed version published; mitigate rather than patch."}
+    if f["kind"] == "misconfiguration":
+        return {"note": f["extra"].get("resolution")
+                or "Apply the resolution from the advisory below."}
+    if f["kind"] == "secret":
+        return {"note": "Rotate the credential, then remove it from history "
+                        "(e.g. git filter-repo / BFG)."}
+    return {"note": "See references."}
+
+
+def build_explanation(f, explainer):
+    why, check = explainer.explain(f)
+    return {
+        "id": f["id"],
+        "subject": f["subject"],
+        "kind": f["kind"],
+        "tool": f["tool"],
+        "what": f["title"] or f["id"],
+        "why": why,
+        "severity": f["severity"],
+        "check": check,
+        "fix": build_fix(f),
+        "refs": f["refs"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+
+def sort_findings(findings):
+    return sorted(findings,
+                  key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), f["id"]))
+
+
+def render_text(explanations):
+    lines = []
+    for e in explanations:
+        lines.append(f"■ {e['what']}  [{e['severity']}]  ({e['id']})")
+        lines.append(f"  何が:   {e['subject']} — {e['kind']}")
+        lines.append(f"  なぜ:   {e['why']}")
+        lines.append(f"  確認:   {e['check']}")
+        fix = e["fix"]
+        fixline = fix.get("command") or fix.get("note") or "-"
+        if fix.get("delegate"):
+            fixline = f"{fix['command']}  ({fix['note']})"
+        lines.append(f"  修正:   {fixline}")
+        if e["refs"]:
+            lines.append(f"  参考:   {e['refs'][0]}")
+        lines.append("")
+    if not explanations:
+        lines.append("No findings at or above the requested severity.")
+    return "\n".join(lines)
+
+
+def render_json(explanations):
+    # Machine-readable — this is the shape remedify (and CI) can consume.
+    return json.dumps({"whyq_version": __version__,
+                       "explanations": explanations},
+                      indent=2, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def load(path):
+    if path == "-":
+        return json.load(sys.stdin)
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def cmd_explain(args):
+    try:
+        data = load(args.file)
+    except (OSError, json.JSONDecodeError) as e:
+        sys.stderr.write(f"whyq: cannot read {args.file}: {e}\n")
+        return 2
+
+    fmt = args.input_format or detect_format(data)
+    if fmt not in PARSERS:
+        sys.stderr.write(
+            f"whyq: unrecognized input (detected: {fmt or 'none'}). "
+            f"Supported: {', '.join(sorted(PARSERS))}. "
+            f"Force with --input-format.\n")
+        return 2
+
+    findings = PARSERS[fmt](data)
+    threshold = SEVERITY_ORDER.get(args.min_severity.upper(), 0)
+    findings = [f for f in findings
+                if SEVERITY_ORDER.get(f["severity"], 0) >= threshold]
+    findings = sort_findings(findings)
+
+    explainer = make_explainer(args.llm)
+    explanations = [build_explanation(f, explainer) for f in findings]
+
+    out = (render_json(explanations) if args.format == "json"
+           else render_text(explanations))
+    print(out)
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="whyq",
+        description="Translate a security/IaC tool's output file into human language.")
+    p.add_argument("--version", action="version",
+                   version=f"whyq {__version__}")
+    sub = p.add_subparsers(dest="command")
+
+    ex = sub.add_parser("explain", help="explain a scan/output file")
+    ex.add_argument("file", help="path to the output file ('-' for stdin)")
+    ex.add_argument("--format", choices=["text", "json"], default="text",
+                    help="output format (json is machine-readable / remedify-ready)")
+    ex.add_argument("--input-format", choices=sorted(PARSERS) or None,
+                    help="force the input parser instead of auto-detecting")
+    ex.add_argument("--min-severity", default="UNKNOWN",
+                    help="drop findings below this (CRITICAL/HIGH/MEDIUM/LOW)")
+    ex.add_argument("--llm", default=None,
+                    help="opt in to LLM explanations: 'anthropic[:model]' or "
+                         "'ollama[:model]'. Default: offline templates (no egress).")
+    ex.set_defaults(func=cmd_explain)
+    return p
+
+
+def main(argv=None):
+    p = build_parser()
+    args = p.parse_args(argv)
+    if not getattr(args, "command", None):
+        p.print_help()
+        return 0
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

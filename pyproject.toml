@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "whyq"
+version = "0.1.0"
+description = "Translate any security/IaC tool's output file into human language — offline, no cluster, one grammar across tools"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Keita Higaki" }]
+requires-python = ">=3.9"
+keywords = ["security", "trivy", "falco", "explain", "iac", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+]
+
+[project.urls]
+Homepage = "https://github.com/higakikeita/whyq"
+Issues = "https://github.com/higakikeita/whyq/issues"
+
+[project.scripts]
+whyq = "whyq:main"
+
+[tool.setuptools]
+py-modules = ["whyq"]
