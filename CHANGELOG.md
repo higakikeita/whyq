@@ -8,6 +8,12 @@
   severity (create=LOW, update=MEDIUM, delete/replace=HIGH), `resource_drift`
   surfaces out-of-band changes (the tfdrift tie-in), and destructive changes get
   a cautious fix (no blind `terraform apply`). Third tool, same normalized shape.
+- Sysdig Secure events parser (events feed / single event / list): a Sysdig
+  runtime detection is the same *kind* of thing as a Falco alert, so it lands in
+  the shared `runtime_event` finding and reuses the same explanation path — only
+  `tool` differs. Numeric severity (0-7) maps to whyq's scale, labels
+  (process/container/kubernetes) and MITRE TTPs are extracted. Tolerant of label
+  key variation across sources.
 
 ## [0.1.0] - 2026-07-20
 

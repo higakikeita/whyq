@@ -96,6 +96,60 @@ class TestFalcoParser(unittest.TestCase):
         self.assertIn("note", fix)
 
 
+class TestSysdigParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_sysdig(load_example("sysdig-events.json"))
+
+    def test_detected_as_sysdig(self):
+        self.assertEqual(
+            whyq.detect_format(load_example("sysdig-events.json")), "sysdig")
+
+    def test_not_confused_with_falco(self):
+        # sysdig has numeric `severity`, no `priority`; falco is the opposite
+        # (falco.json is JSONL, so load via whyq.load, not json.load)
+        self.assertNotEqual(
+            whyq.detect_format(whyq.load(os.path.join(EXAMPLES, "falco.json"))),
+            "sysdig")
+
+    def test_feed_data_array_parsed(self):
+        self.assertEqual(len(self.findings), 2)
+
+    def test_lands_in_shared_runtime_event_kind(self):
+        # the cross-tool point: sysdig events reuse Falco's finding kind
+        for f in self.findings:
+            self.assertEqual(f["kind"], "runtime_event")
+            self.assertEqual(f["tool"], "sysdig")
+
+    def test_numeric_severity_mapping(self):
+        sev = {f["subject"]: f["severity"] for f in self.findings}
+        self.assertEqual(sev["Terminal shell in container"], "CRITICAL")   # 0
+        self.assertEqual(sev["Unexpected outbound connection"], "MEDIUM")  # 4
+
+    def test_severity_helper_ranges(self):
+        self.assertEqual(whyq._sysdig_severity(0), "CRITICAL")
+        self.assertEqual(whyq._sysdig_severity(3), "HIGH")
+        self.assertEqual(whyq._sysdig_severity(5), "MEDIUM")
+        self.assertEqual(whyq._sysdig_severity(7), "LOW")
+        self.assertEqual(whyq._sysdig_severity("high"), "HIGH")
+
+    def test_labels_extracted(self):
+        shell = next(f for f in self.findings
+                     if f["subject"] == "Terminal shell in container")
+        self.assertEqual(shell["extra"]["proc"], "bash")
+        self.assertEqual(shell["extra"]["container"], "web")
+        self.assertEqual(shell["extra"]["k8s_namespace"], "prod")
+
+    def test_mitre_tags_become_refs(self):
+        shell = next(f for f in self.findings
+                     if f["subject"] == "Terminal shell in container")
+        self.assertIn("https://attack.mitre.org/techniques/T1059/", shell["refs"])
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
 class TestJsonlLoader(unittest.TestCase):
     def test_plain_json_still_parsed(self):
         self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})

@@ -95,10 +95,18 @@ def detect_format(data):
             return "terraform"
         if isinstance(data.get("resource_changes"), list):
             return "terraform"
+        # Sysdig Secure events feed: {"data": [ {event}, ... ]}
+        if (isinstance(data.get("data"), list) and data["data"]
+                and _looks_sysdig(data["data"][0])):
+            return "sysdig"
+        if _looks_sysdig(data):                    # single Sysdig secure event
+            return "sysdig"
         # Falco single event: {"rule": ..., "priority": ..., "output": ...}
         if _looks_falco(data):
             return "falco"
     if isinstance(data, list) and data:
+        if isinstance(data[0], dict) and _looks_sysdig(data[0]):
+            return "sysdig"
         # Falco JSONL / array of events
         if isinstance(data[0], dict) and _looks_falco(data[0]):
             return "falco"
@@ -108,6 +116,15 @@ def detect_format(data):
 def _looks_falco(obj):
     return ("rule" in obj and "priority" in obj
             and ("output" in obj or "output_fields" in obj))
+
+
+def _looks_sysdig(obj):
+    # Sysdig secure events use numeric-ish `severity` (Falco uses `priority`).
+    if not isinstance(obj, dict) or "priority" in obj or "severity" not in obj:
+        return False
+    return ("sourceDetails" in obj or "engine" in obj
+            or "ruleName" in (obj.get("content") or {})
+            or ("labels" in obj and ("name" in obj or "description" in obj)))
 
 
 PARSERS = {}
@@ -309,6 +326,85 @@ def parse_terraform(data):
 
 
 # ---------------------------------------------------------------------------
+# Sysdig Secure events parser (fourth format — a detection event, like Falco)
+# ---------------------------------------------------------------------------
+# Input: the Sysdig Secure events feed (`{"data": [ ... ]}`), a single event, or
+# a list. A Sysdig secure event is the same *kind* of thing as a Falco alert — a
+# runtime detection — so it lands in the SAME `runtime_event` finding and reuses
+# the same explanation path. Only `tool` differs. That is "one grammar" made
+# concrete even within a single finding kind.
+#
+# The parser is deliberately tolerant: label key names vary across Sysdig
+# sources (syscall / k8s audit / cloudtrail) and API shapes, so it probes a few
+# candidate keys rather than assuming one.
+
+def _sysdig_severity(v):
+    """Sysdig severity is numeric 0-7 (0 = most severe). Map to whyq's scale;
+    accept string severities ("high"/"medium"/...) too."""
+    if isinstance(v, bool):
+        return "UNKNOWN"
+    if isinstance(v, (int, float)) or (isinstance(v, str) and v.strip().lstrip("-").isdigit()):
+        n = int(v)
+        if n <= 1:
+            return "CRITICAL"
+        if n <= 3:
+            return "HIGH"
+        if n <= 5:
+            return "MEDIUM"
+        return "LOW"
+    return normalize_severity(v)
+
+
+@parser("sysdig")
+def parse_sysdig(data):
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        events = data["data"]
+    elif isinstance(data, list):
+        events = data
+    else:
+        events = [data]
+
+    findings = []
+    for e in events:
+        if not isinstance(e, dict) or "severity" not in e:
+            continue
+        content = e.get("content") or {}
+        labels = e.get("labels") or {}
+        rule = (content.get("ruleName") or e.get("name")
+                or e.get("ruleName") or "unknown rule")
+        proc = labels.get("proc.name") or labels.get("process.name")
+        cmdline = (labels.get("proc.cmdline") or labels.get("process.cmdLine")
+                   or labels.get("process.cmdline"))
+        container = labels.get("container.name") or labels.get("container.id")
+        src = e.get("source") or (e.get("sourceDetails") or {}).get("sourceType")
+        tags = (content.get("mitreTtps") or content.get("mitreTags")
+                or e.get("mitreTtps") or [])
+        findings.append(finding(
+            tool="sysdig", kind="runtime_event",
+            ident=rule,
+            title=rule,
+            severity=_sysdig_severity(e.get("severity")),
+            subject=rule,
+            refs=_falco_refs(tags),
+            extra={
+                "output": content.get("output") or e.get("description"),
+                "source": src,
+                "engine": e.get("engine"),
+                "category": e.get("category"),
+                "event_id": e.get("id"),
+                "proc": proc,
+                "proc_cmdline": cmdline,
+                "user": labels.get("user.name"),
+                "container": container,
+                "k8s_namespace": labels.get("kubernetes.namespace.name"),
+                "k8s_pod": labels.get("kubernetes.pod.name"),
+                "tags": tags,
+            },
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -349,7 +445,8 @@ class TemplateExplainer:
         if f["kind"] == "runtime_event":
             proc = f["extra"].get("proc")
             who = f"'{proc}'" if proc else "a process"
-            return (f"At runtime, Falco saw {who} do something the rule "
+            sensor = f["tool"].capitalize()   # Falco / Sysdig
+            return (f"At runtime, {sensor} saw {who} do something the rule "
                     f"'{f['subject']}' flags as suspicious — this already happened "
                     f"on a live host, so it's a signal to investigate, not a static "
                     f"risk to schedule.")

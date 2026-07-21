@@ -1,0 +1,55 @@
+{
+  "page": {"total": 2},
+  "data": [
+    {
+      "id": "17e2f1a0c1d2e3f4",
+      "timestamp": 1699999999000000000,
+      "severity": 0,
+      "name": "Terminal shell in container",
+      "description": "A shell was spawned in a container with an attached terminal.",
+      "category": "runtime",
+      "source": "syscall",
+      "engine": "falco",
+      "sourceDetails": {"sourceType": "workload"},
+      "labels": {
+        "container.name": "web",
+        "container.image.repo": "acme/web",
+        "host.hostName": "node-1",
+        "kubernetes.namespace.name": "prod",
+        "kubernetes.pod.name": "web-7d9c",
+        "proc.name": "bash",
+        "proc.cmdline": "bash -i",
+        "user.name": "root"
+      },
+      "content": {
+        "ruleName": "Terminal shell in container",
+        "output": "Shell spawned in container (user=root container=web)",
+        "policyId": 42,
+        "mitreTtps": ["T1059"]
+      }
+    },
+    {
+      "id": "17e2f1a0c1d2e3f5",
+      "timestamp": 1699999998000000000,
+      "severity": 4,
+      "name": "Unexpected outbound connection",
+      "description": "Unexpected outbound network connection from a workload.",
+      "category": "runtime",
+      "source": "syscall",
+      "engine": "falco",
+      "sourceDetails": {"sourceType": "workload"},
+      "labels": {
+        "container.name": "web",
+        "kubernetes.namespace.name": "prod",
+        "kubernetes.pod.name": "web-7d9c",
+        "proc.name": "curl",
+        "proc.cmdline": "curl http://198.51.100.7/x"
+      },
+      "content": {
+        "ruleName": "Unexpected outbound connection",
+        "output": "Outbound connection to suspicious host",
+        "policyId": 43
+      }
+    }
+  ]
+}
