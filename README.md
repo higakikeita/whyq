@@ -8,7 +8,7 @@
 
 > **The artifact translator.** You already ran the scanner — whyq explains the file it left behind, offline, one grammar across every tool.
 
-`whyq explain <file>` reads a security/IaC tool's **output file** — `trivy.json`, `falco.json`, `terraform show -json`, and Sysdig Secure events today — and returns six things for every finding:
+`whyq explain <file>` reads a security/IaC tool's **output file** — Trivy, Falco, Terraform plans, Sysdig Secure events, Grype, OSV-Scanner, and Kubernetes events today — and returns six things for every finding:
 
 | 何が (what) | なぜ (why) | 危険度 (severity) | まず確認 (check) | 修正 (fix) | 参考 (refs) |
 |---|---|---|---|---|---|
@@ -95,6 +95,7 @@ The deterministic half — parse, severity, fix command, references — never to
 | Sysdig Secure events (events feed; runtime detections) | ✅ |
 | Grype JSON (`grype -o json`) | ✅ |
 | OSV-Scanner JSON (`osv-scanner --format json`) | ✅ |
+| Kubernetes events (`kubectl get events -o json`) | ✅ |
 
 A scan finding and a runtime event — two different tools, two different domains — land in the **same normalized shape** and flow through the **same six-field output**. That is the cross-tool wedge, not a slogan:
 

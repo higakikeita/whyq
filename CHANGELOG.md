@@ -18,6 +18,13 @@
   both are vulnerability scanners, so they share Trivy's `vulnerability` finding
   and the same remedify hand-off. Each match is flagged OS-package (delegates to
   remedify) vs app-dependency (whyq suggests the version pin directly).
+- Kubernetes events parser (`kubectl get events -o json`): translates the
+  cluster's own event stream. Event type + reason drive severity, and known-bad
+  reasons (BackOff, OOMKilling, FailedScheduling, …) escalate to HIGH with a
+  reason-specific hint. Tolerant of kubectl omitting per-item `kind` in a List.
+
+With this, whyq spans seven tools across scan / runtime / IaC / cluster — all
+through one normalized finding and one six-field output.
 
 ## [0.1.0] - 2026-07-20
 

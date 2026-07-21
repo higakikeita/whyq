@@ -214,6 +214,41 @@ class TestOsvParser(unittest.TestCase):
             self.assertEqual(set(f), trivy_keys)
 
 
+class TestK8sEventParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_k8s(load_example("k8s-events.json"))
+
+    def test_detected_as_k8s(self):
+        self.assertEqual(whyq.detect_format(load_example("k8s-events.json")), "k8s")
+
+    def test_items_without_per_item_kind_parsed(self):
+        # kubectl omits "kind":"Event" on List items — must still parse
+        self.assertEqual(len(self.findings), 3)
+        self.assertTrue(all(f["kind"] == "k8s_event" for f in self.findings))
+        self.assertTrue(all(f["tool"] == "k8s" for f in self.findings))
+
+    def test_severity_reason_escalation(self):
+        sev = {f["extra"]["reason"]: f["severity"] for f in self.findings}
+        self.assertEqual(sev["BackOff"], "HIGH")           # Warning + critical reason
+        self.assertEqual(sev["FailedScheduling"], "HIGH")  # Warning + critical reason
+        self.assertEqual(sev["Pulled"], "LOW")             # Normal
+
+    def test_subject_is_involved_object(self):
+        backoff = next(f for f in self.findings if f["extra"]["reason"] == "BackOff")
+        self.assertEqual(backoff["subject"], "Pod/web-7d9c")
+
+    def test_fix_hint_for_known_reason(self):
+        backoff = next(f for f in self.findings if f["extra"]["reason"] == "BackOff")
+        fix = whyq.build_fix(backoff)
+        self.assertNotIn("delegate", fix)
+        self.assertIn("crashing", fix["note"])
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
 class TestJsonlLoader(unittest.TestCase):
     def test_plain_json_still_parsed(self):
         self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})

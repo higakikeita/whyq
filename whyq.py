@@ -98,6 +98,13 @@ def detect_format(data):
         if (isinstance(res, list) and res and isinstance(res[0], dict)
                 and "packages" in res[0]):
             return "osv"
+        # Kubernetes events: `kubectl get events -o json` (List) or single Event
+        if data.get("kind") == "Event":
+            return "k8s"
+        if (data.get("kind") in ("List", "EventList")
+                and isinstance(data.get("items"), list) and data["items"]
+                and _looks_k8s_event(data["items"][0])):
+            return "k8s"
         # Terraform plan: `terraform show -json <plan>`
         if "terraform_version" in data and "format_version" in data:
             return "terraform"
@@ -118,7 +125,17 @@ def detect_format(data):
         # Falco JSONL / array of events
         if isinstance(data[0], dict) and _looks_falco(data[0]):
             return "falco"
+        if isinstance(data[0], dict) and _looks_k8s_event(data[0]):
+            return "k8s"
     return None
+
+
+def _looks_k8s_event(obj):
+    # k8s Events have neither severity (sysdig) nor priority (falco); they carry
+    # an involvedObject or a reason+message pair.
+    if not isinstance(obj, dict) or "severity" in obj or "priority" in obj:
+        return False
+    return "involvedObject" in obj or ("reason" in obj and "message" in obj)
 
 
 def _looks_falco(obj):
@@ -508,6 +525,79 @@ def parse_osv(data):
 
 
 # ---------------------------------------------------------------------------
+# Kubernetes events parser (`kubectl get events -o json`)
+# ---------------------------------------------------------------------------
+# A cluster's own event stream, not a scanner — but the same job: translate
+# "Warning: BackOff on Pod/web (7×)" into what it means and what to check. Event
+# type + reason drive severity; known-bad reasons escalate to HIGH.
+
+K8S_CRITICAL_REASONS = {
+    "Failed", "BackOff", "CrashLoopBackOff", "OOMKilling", "OOMKilled",
+    "FailedScheduling", "Unhealthy", "FailedMount", "Evicted", "ErrImagePull",
+    "ImagePullBackOff", "FailedCreatePodSandBox", "NodeNotReady", "FailedSync",
+}
+
+K8S_FIX_HINTS = {
+    "OOMKilling": "raise memory limits or fix the leak",
+    "OOMKilled": "raise memory limits or fix the leak",
+    "BackOff": "fix the crashing container / its command",
+    "CrashLoopBackOff": "read the container logs and check the startup command",
+    "ImagePullBackOff": "fix the image name / registry / pull credentials",
+    "ErrImagePull": "fix the image name / registry / pull credentials",
+    "FailedScheduling": "free resources or fix nodeSelector / taints / affinity",
+    "Unhealthy": "fix the readiness/liveness probe or the app it checks",
+    "FailedMount": "confirm the volume / secret / configmap exists",
+    "Evicted": "free node resources (disk / memory pressure)",
+}
+
+
+def _k8s_severity(etype, reason):
+    if etype == "Warning":
+        return "HIGH" if reason in K8S_CRITICAL_REASONS else "MEDIUM"
+    return "LOW"
+
+
+@parser("k8s")
+def parse_k8s(data):
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        events = data["items"]
+    elif isinstance(data, list):
+        events = data
+    else:
+        events = [data]
+
+    findings = []
+    for e in events:
+        if not isinstance(e, dict):
+            continue
+        # kubectl omits per-item kind inside a List; accept anything event-shaped
+        if not ("involvedObject" in e or ("reason" in e and "message" in e)):
+            continue
+        obj = e.get("involvedObject") or {}
+        reason = e.get("reason") or "Event"
+        etype = e.get("type") or "Normal"
+        subject = f"{obj.get('kind', '?')}/{obj.get('name', '?')}"
+        src = e.get("source") or {}
+        ns = obj.get("namespace") or (e.get("metadata") or {}).get("namespace")
+        findings.append(finding(
+            tool="k8s", kind="k8s_event",
+            ident=reason,
+            title=f"{reason} on {subject}",
+            severity=_k8s_severity(etype, reason),
+            subject=subject,
+            extra={"reason": reason, "type": etype,
+                   "message": e.get("message"),
+                   "count": e.get("count"),
+                   "object_kind": obj.get("kind"),
+                   "object_name": obj.get("name"),
+                   "namespace": ns,
+                   "component": src.get("component"),
+                   "host": src.get("host")},
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -571,6 +661,17 @@ class TemplateExplainer:
             return (f"Terraform detected {f['subject']} changed outside of code "
                     f"(drift): your state no longer matches reality — something "
                     f"edited it out-of-band.")
+        if f["kind"] == "k8s_event":
+            reason = f["extra"].get("reason")
+            msg = (f["extra"].get("message") or "").rstrip(".")
+            count = f["extra"].get("count")
+            if f["extra"].get("type") == "Warning":
+                times = f" ({count}×)" if isinstance(count, int) and count > 1 else ""
+                return (f"Kubernetes flagged '{reason}' on {f['subject']}{times}: "
+                        f"{msg}. A Warning means the kubelet or control plane hit a "
+                        f"real problem, not just noise.")
+            return (f"Kubernetes reported '{reason}' on {f['subject']} — an "
+                    f"informational (Normal) event, usually fine on its own.")
         return "This finding was reported by the scanner; see references."
 
     def _check(self, f):
@@ -611,6 +712,16 @@ class TemplateExplainer:
         if f["kind"] == "drift":
             return ("Find who/what changed it out-of-band, then decide: revert to "
                     "code, or codify the change (import/refactor).")
+        if f["kind"] == "k8s_event":
+            if f["extra"].get("type") == "Warning":
+                obj_kind = (f["extra"].get("object_kind") or "pod").lower()
+                name = f["extra"].get("object_name") or ""
+                ns = f["extra"].get("namespace")
+                nsflag = f" -n {ns}" if ns else ""
+                return (f"Inspect it: `kubectl describe {obj_kind} {name}{nsflag}` "
+                        f"and its logs. A rising count means it's ongoing, not a "
+                        f"one-off.")
+            return "No action usually needed; confirm it's expected."
         return "Review the finding against your environment before acting."
 
 
@@ -740,6 +851,11 @@ def build_fix(f):
     if f["kind"] == "drift":
         return {"note": "`terraform apply` to reconcile to code, or import/"
                         "refactor to adopt the out-of-band change."}
+    if f["kind"] == "k8s_event":
+        hint = K8S_FIX_HINTS.get(f["extra"].get("reason"))
+        base = ("Not a patch — a cluster signal; investigate the object. The fix "
+                "depends on the reason")
+        return {"note": f"{base} ({hint})." if hint else f"{base}."}
     return {"note": "See references."}
 
 

@@ -1,0 +1,33 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "type": "Warning",
+      "reason": "BackOff",
+      "message": "Back-off restarting failed container web in pod web-7d9c",
+      "count": 7,
+      "involvedObject": {"kind": "Pod", "name": "web-7d9c", "namespace": "prod"},
+      "source": {"component": "kubelet", "host": "node-1"},
+      "metadata": {"name": "web-7d9c.17e2", "namespace": "prod"}
+    },
+    {
+      "type": "Warning",
+      "reason": "FailedScheduling",
+      "message": "0/3 nodes are available: 3 Insufficient memory",
+      "count": 1,
+      "involvedObject": {"kind": "Pod", "name": "batch-xyz", "namespace": "jobs"},
+      "source": {"component": "default-scheduler"},
+      "metadata": {"name": "batch-xyz.17f0", "namespace": "jobs"}
+    },
+    {
+      "type": "Normal",
+      "reason": "Pulled",
+      "message": "Successfully pulled image nginx:1.27",
+      "count": 1,
+      "involvedObject": {"kind": "Pod", "name": "web-7d9c", "namespace": "prod"},
+      "source": {"component": "kubelet", "host": "node-1"},
+      "metadata": {"name": "web-7d9c.1801", "namespace": "prod"}
+    }
+  ]
+}
