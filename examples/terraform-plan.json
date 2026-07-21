@@ -1,0 +1,74 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.5",
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.logs",
+      "type": "aws_s3_bucket",
+      "name": "logs",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {"bucket": "acme-logs", "acl": "private"}
+      }
+    },
+    {
+      "address": "aws_security_group.web",
+      "type": "aws_security_group",
+      "name": "web",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"name": "web", "ingress": [{"from_port": 443}]},
+        "after": {"name": "web", "ingress": [{"from_port": 443}, {"from_port": 22}]}
+      }
+    },
+    {
+      "address": "aws_instance.legacy",
+      "type": "aws_instance",
+      "name": "legacy",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {"instance_type": "t3.medium", "id": "i-0abc"},
+        "after": null
+      }
+    },
+    {
+      "address": "aws_db_instance.main",
+      "type": "aws_db_instance",
+      "name": "main",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete", "create"],
+        "before": {"engine": "postgres", "engine_version": "13"},
+        "after": {"engine": "postgres", "engine_version": "16"}
+      }
+    },
+    {
+      "address": "aws_cloudwatch_log_group.noop",
+      "type": "aws_cloudwatch_log_group",
+      "name": "noop",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["no-op"],
+        "before": {"name": "app"},
+        "after": {"name": "app"}
+      }
+    }
+  ],
+  "resource_drift": [
+    {
+      "address": "aws_iam_role.ci",
+      "type": "aws_iam_role",
+      "name": "ci",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["update"],
+        "before": {"max_session_duration": 3600},
+        "after": {"max_session_duration": 43200}
+      }
+    }
+  ]
+}

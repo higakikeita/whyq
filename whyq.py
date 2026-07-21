@@ -90,6 +90,11 @@ def detect_format(data):
             return "trivy"
         if "Results" in data and isinstance(data["Results"], list):
             return "trivy"
+        # Terraform plan: `terraform show -json <plan>`
+        if "terraform_version" in data and "format_version" in data:
+            return "terraform"
+        if isinstance(data.get("resource_changes"), list):
+            return "terraform"
         # Falco single event: {"rule": ..., "priority": ..., "output": ...}
         if _looks_falco(data):
             return "falco"
@@ -232,6 +237,78 @@ def _falco_refs(tags):
 
 
 # ---------------------------------------------------------------------------
+# Terraform plan parser (third format — widening the grammar to IaC)
+# ---------------------------------------------------------------------------
+# Input: `terraform show -json <plan>`. A plan is noisy; whyq translates it into
+# "what will actually happen, and which parts are dangerous." Destructive
+# actions (delete/replace) and out-of-band drift are the findings worth eyes on.
+
+TF_ACTION_SEVERITY = {"create": "LOW", "update": "MEDIUM",
+                      "delete": "HIGH", "replace": "HIGH"}
+
+
+def _tf_action(actions):
+    """Map Terraform's action list to a single verb. None means skip (no-op/read)."""
+    a = list(actions or [])
+    if not a or a == ["no-op"] or a == ["read"]:
+        return None
+    if "create" in a and "delete" in a:   # ["create","delete"] or reverse = replace
+        return "replace"
+    if a == ["create"]:
+        return "create"
+    if a == ["delete"]:
+        return "delete"
+    if a == ["update"]:
+        return "update"
+    return "update"  # unknown combo — treat conservatively as an in-place change
+
+
+def _tf_changed_keys(change):
+    before, after = change.get("before"), change.get("after")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return []
+    keys = set(before) | set(after)
+    return sorted(k for k in keys if before.get(k) != after.get(k))[:8]
+
+
+@parser("terraform")
+def parse_terraform(data):
+    findings = []
+    for rc in data.get("resource_changes", []) or []:
+        change = rc.get("change") or {}
+        action = _tf_action(change.get("actions"))
+        if action is None:
+            continue
+        addr = rc.get("address") or rc.get("name") or "unknown"
+        findings.append(finding(
+            tool="terraform", kind="change",
+            ident=addr,
+            title=f"{action} {rc.get('type', 'resource')}",
+            severity=TF_ACTION_SEVERITY[action],
+            subject=addr,
+            extra={"action": action,
+                   "actions": change.get("actions"),
+                   "type": rc.get("type"),
+                   "provider": rc.get("provider_name"),
+                   "module": rc.get("module_address"),
+                   "changed_keys": _tf_changed_keys(change)},
+        ))
+    # resource_drift: Terraform saw the real resource change outside of code —
+    # the tfdrift tie-in (the same "manual change" story, surfaced from a plan).
+    for rd in data.get("resource_drift", []) or []:
+        addr = rd.get("address") or "unknown"
+        findings.append(finding(
+            tool="terraform", kind="drift",
+            ident=addr,
+            title=f"drift {rd.get('type', 'resource')}",
+            severity="MEDIUM",
+            subject=addr,
+            extra={"type": rd.get("type"), "provider": rd.get("provider_name")},
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -276,6 +353,24 @@ class TemplateExplainer:
                     f"'{f['subject']}' flags as suspicious — this already happened "
                     f"on a live host, so it's a signal to investigate, not a static "
                     f"risk to schedule.")
+        if f["kind"] == "change":
+            act = f["extra"].get("action")
+            if act == "delete":
+                return (f"Terraform will DESTROY {f['subject']}. Anything tied to "
+                        f"it — data, endpoints, IDs — goes away on apply.")
+            if act == "replace":
+                return (f"Terraform will REPLACE {f['subject']} (destroy then "
+                        f"recreate). Expect downtime and a new identity (IP/ID/ARN).")
+            if act == "update":
+                keys = f["extra"].get("changed_keys") or []
+                tail = f" (fields: {', '.join(keys)})" if keys else ""
+                return f"Terraform will modify {f['subject']} in place{tail}."
+            return (f"Terraform will create {f['subject']} — new infrastructure, "
+                    f"low risk, but it can cost money and needs the right name/region.")
+        if f["kind"] == "drift":
+            return (f"Terraform detected {f['subject']} changed outside of code "
+                    f"(drift): your state no longer matches reality — something "
+                    f"edited it out-of-band.")
         return "This finding was reported by the scanner; see references."
 
     def _check(self, f):
@@ -302,6 +397,20 @@ class TemplateExplainer:
             return (f"Decide whether this was expected activity or an intrusion"
                     + tail + ". Correlate with who/what triggered it before "
                     "isolating or killing anything.")
+        if f["kind"] == "change":
+            act = f["extra"].get("action")
+            if act in ("delete", "replace"):
+                extra = (" Plan for downtime and the new identity."
+                         if act == "replace" else "")
+                return (f"Before apply: confirm nothing depends on {f['subject']} "
+                        f"and its data is backed up.{extra}")
+            if act == "update":
+                return ("Review the changed fields and whether any of them force a "
+                        "replacement or downtime, not just an in-place edit.")
+            return "Confirm the name, region, and cost before you apply."
+        if f["kind"] == "drift":
+            return ("Find who/what changed it out-of-band, then decide: revert to "
+                    "code, or codify the change (import/refactor).")
         return "Review the finding against your environment before acting."
 
 
@@ -421,6 +530,16 @@ def build_fix(f):
         return {"note": "Runtime signal, not a patch: triage the process/"
                         "container and respond (isolate/kill) only after "
                         "confirming it's malicious."}
+    if f["kind"] == "change":
+        if f["extra"].get("action") in ("delete", "replace"):
+            return {"note": "Destructive — review carefully; if intended, "
+                            "`terraform apply` (consider -target or lifecycle "
+                            "guards to scope the blast radius)."}
+        return {"command": "terraform apply",
+                "note": "Review the plan, then apply."}
+    if f["kind"] == "drift":
+        return {"note": "`terraform apply` to reconcile to code, or import/"
+                        "refactor to adopt the out-of-band change."}
     return {"note": "See references."}
 
 

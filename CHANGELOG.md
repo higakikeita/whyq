@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Terraform plan parser (`terraform show -json`): translates a noisy plan into
+  what will actually happen and which parts are dangerous. Actions map to
+  severity (create=LOW, update=MEDIUM, delete/replace=HIGH), `resource_drift`
+  surfaces out-of-band changes (the tfdrift tie-in), and destructive changes get
+  a cautious fix (no blind `terraform apply`). Third tool, same normalized shape.
+
 ## [0.1.0] - 2026-07-20
 
 First release — the understanding layer, thin but real: two tools, one grammar.

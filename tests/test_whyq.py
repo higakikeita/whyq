@@ -109,6 +109,56 @@ class TestJsonlLoader(unittest.TestCase):
             whyq.parse_json_or_jsonl("   ")
 
 
+class TestTerraformParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_terraform(load_example("terraform-plan.json"))
+
+    def test_detected_as_terraform(self):
+        self.assertEqual(
+            whyq.detect_format(load_example("terraform-plan.json")), "terraform")
+
+    def test_noop_skipped_drift_included(self):
+        # 4 real changes (create/update/delete/replace) + 1 drift; no-op skipped
+        self.assertEqual(len(self.findings), 5)
+
+    def test_action_severity_mapping(self):
+        sev = {f["subject"]: f["severity"] for f in self.findings}
+        self.assertEqual(sev["aws_s3_bucket.logs"], "LOW")        # create
+        self.assertEqual(sev["aws_security_group.web"], "MEDIUM")  # update
+        self.assertEqual(sev["aws_instance.legacy"], "HIGH")       # delete
+        self.assertEqual(sev["aws_db_instance.main"], "HIGH")      # replace
+
+    def test_replace_detected_from_create_delete(self):
+        db = next(f for f in self.findings if f["subject"] == "aws_db_instance.main")
+        self.assertEqual(db["extra"]["action"], "replace")
+
+    def test_update_changed_keys(self):
+        sg = next(f for f in self.findings if f["subject"] == "aws_security_group.web")
+        self.assertIn("ingress", sg["extra"]["changed_keys"])
+
+    def test_drift_kind_and_severity(self):
+        drift = [f for f in self.findings if f["kind"] == "drift"]
+        self.assertEqual(len(drift), 1)
+        self.assertEqual(drift[0]["subject"], "aws_iam_role.ci")
+        self.assertEqual(drift[0]["severity"], "MEDIUM")
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+            self.assertEqual(f["tool"], "terraform")
+
+    def test_destructive_fix_is_cautious_not_apply_command(self):
+        db = next(f for f in self.findings if f["subject"] == "aws_db_instance.main")
+        fix = whyq.build_fix(db)
+        self.assertNotIn("command", fix)         # no blind `terraform apply`
+        self.assertNotIn("delegate", fix)
+
+    def test_create_fix_offers_apply(self):
+        s3 = next(f for f in self.findings if f["subject"] == "aws_s3_bucket.logs")
+        self.assertEqual(whyq.build_fix(s3)["command"], "terraform apply")
+
+
 class TestSeverity(unittest.TestCase):
     def test_ordering_critical_first(self):
         findings = whyq.sort_findings(whyq.parse_trivy(load_example("trivy.json")))
