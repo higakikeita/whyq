@@ -362,6 +362,37 @@ class TestOutputSchema(unittest.TestCase):
         self.assertEqual(len(high_plus), 3)
 
 
+class TestMarkdownRender(unittest.TestCase):
+    def _explanations(self):
+        findings = whyq.sort_findings(whyq.parse_trivy(load_example("trivy.json")))
+        ex = whyq.TemplateExplainer()
+        return [whyq.build_explanation(f, ex) for f in findings]
+
+    def test_header_has_count_and_summary(self):
+        md = whyq.render_markdown(self._explanations())
+        self.assertTrue(md.startswith("# whyq — 3 findings"))
+        self.assertIn("CRITICAL", md)
+
+    def test_severity_emoji_and_sections(self):
+        md = whyq.render_markdown(self._explanations())
+        self.assertIn("🔴", md)                       # CRITICAL present
+        self.assertIn("- **なぜ / Why:**", md)
+        self.assertIn("- **修正 / Fix:**", md)
+        self.assertEqual(md.count("## "), 3)           # one section per finding
+
+    def test_empty(self):
+        md = whyq.render_markdown([])
+        self.assertIn("No findings", md)
+        self.assertTrue(md.startswith("# whyq — 0 findings"))
+
+    def test_cli_format_markdown(self):
+        # md is an accepted alias for markdown
+        import argparse
+        p = whyq.build_parser()
+        args = p.parse_args(["explain", "x", "--format", "md"])
+        self.assertEqual(args.format, "md")
+
+
 class TestExplainerFallback(unittest.TestCase):
     def test_template_is_default(self):
         self.assertIsInstance(whyq.make_explainer(None), whyq.TemplateExplainer)

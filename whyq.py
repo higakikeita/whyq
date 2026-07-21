@@ -16,8 +16,9 @@ whyq explains it — offline, no cluster, no connection, one grammar across tool
     refs        参考URL    — authoritative advisories
 
 Usage:
-    whyq explain scan.json                 # human report (default)
-    whyq explain scan.json --format json   # machine-readable (remedify can eat this)
+    whyq explain scan.json                     # human report (default)
+    whyq explain scan.json --format markdown   # paste into an issue / PR / Slack
+    whyq explain scan.json --format json       # machine-readable (remedify can eat this)
     whyq explain scan.json --min-severity HIGH
 
 Design (mirrors remedify's "deterministic tool computes, AI explains"):
@@ -884,6 +885,28 @@ def sort_findings(findings):
                   key=lambda f: (-SEVERITY_ORDER.get(f["severity"], 0), f["id"]))
 
 
+SEVERITY_EMOJI = {"CRITICAL": "🔴", "HIGH": "🟠", "MEDIUM": "🟡",
+                  "LOW": "🔵", "UNKNOWN": "⚪"}
+
+
+def _fix_line(fix):
+    """One-line fix summary shared by the text and markdown renderers."""
+    if fix.get("delegate"):
+        return f"{fix['command']}  ({fix['note']})"
+    return fix.get("command") or fix.get("note") or "-"
+
+
+def _severity_summary(explanations):
+    counts = {}
+    for e in explanations:
+        counts[e["severity"]] = counts.get(e["severity"], 0) + 1
+    parts = [f"{counts[s]} {s}" for s in SEVERITY_ORDER
+             if s != "UNKNOWN" and counts.get(s)]
+    if counts.get("UNKNOWN"):
+        parts.append(f"{counts['UNKNOWN']} UNKNOWN")
+    return ", ".join(parts)
+
+
 def render_text(explanations):
     lines = []
     for e in explanations:
@@ -891,17 +914,35 @@ def render_text(explanations):
         lines.append(f"  何が:   {e['subject']} — {e['kind']}")
         lines.append(f"  なぜ:   {e['why']}")
         lines.append(f"  確認:   {e['check']}")
-        fix = e["fix"]
-        fixline = fix.get("command") or fix.get("note") or "-"
-        if fix.get("delegate"):
-            fixline = f"{fix['command']}  ({fix['note']})"
-        lines.append(f"  修正:   {fixline}")
+        lines.append(f"  修正:   {_fix_line(e['fix'])}")
         if e["refs"]:
             lines.append(f"  参考:   {e['refs'][0]}")
         lines.append("")
     if not explanations:
         lines.append("No findings at or above the requested severity.")
     return "\n".join(lines)
+
+
+def render_markdown(explanations):
+    """GitHub-flavored markdown — paste into an issue, PR, or Slack."""
+    n = len(explanations)
+    summary = _severity_summary(explanations)
+    out = [f"# whyq — {n} finding{'s' if n != 1 else ''}"
+           + (f" ({summary})" if summary else "")]
+    if not explanations:
+        out.append("\nNo findings at or above the requested severity.")
+        return "\n".join(out)
+    for e in explanations:
+        emoji = SEVERITY_EMOJI.get(e["severity"], "")
+        out.append(f"\n## {emoji} {e['severity']} — {e['what']} (`{e['id']}`)")
+        out.append(f"- **何が / What:** {e['subject']} — {e['kind']} (via {e['tool']})")
+        out.append(f"- **なぜ / Why:** {e['why']}")
+        out.append(f"- **まず確認 / Check:** {e['check']}")
+        out.append(f"- **修正 / Fix:** {_fix_line(e['fix'])}")
+        if e["refs"]:
+            refs = ", ".join(f"<{u}>" for u in e["refs"][:3])
+            out.append(f"- **参考 / Refs:** {refs}")
+    return "\n".join(out)
 
 
 def render_json(explanations):
@@ -966,8 +1007,9 @@ def cmd_explain(args):
     explainer = make_explainer(args.llm)
     explanations = [build_explanation(f, explainer) for f in findings]
 
-    out = (render_json(explanations) if args.format == "json"
-           else render_text(explanations))
+    renderers = {"json": render_json, "markdown": render_markdown,
+                 "md": render_markdown, "text": render_text}
+    out = renderers[args.format](explanations)
     print(out)
     return 0
 
@@ -982,8 +1024,10 @@ def build_parser():
 
     ex = sub.add_parser("explain", help="explain a scan/output file")
     ex.add_argument("file", help="path to the output file ('-' for stdin)")
-    ex.add_argument("--format", choices=["text", "json"], default="text",
-                    help="output format (json is machine-readable / remedify-ready)")
+    ex.add_argument("--format", choices=["text", "markdown", "md", "json"],
+                    default="text",
+                    help="output format: text (default), markdown (paste into "
+                         "issue/PR/Slack), json (machine-readable / remedify-ready)")
     ex.add_argument("--input-format", choices=sorted(PARSERS) or None,
                     help="force the input parser instead of auto-detecting")
     ex.add_argument("--min-severity", default="UNKNOWN",

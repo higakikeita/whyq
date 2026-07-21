@@ -26,6 +26,11 @@
 With this, whyq spans seven tools across scan / runtime / IaC / cluster — all
 through one normalized finding and one six-field output.
 
+### Changed
+- New `--format markdown` (alias `md`): GitHub-flavored output with a
+  severity-summary header and one section per finding — paste straight into an
+  issue, PR, or Slack. `text` and `json` unchanged.
+
 ## [0.1.0] - 2026-07-20
 
 First release — the understanding layer, thin but real: two tools, one grammar.

@@ -66,6 +66,9 @@ whyq explain scan.json
 git clone https://github.com/higakikeita/whyq && cd whyq
 python3 whyq.py explain examples/trivy.json
 
+# markdown to paste into an issue / PR / Slack
+whyq explain scan.json --format markdown
+
 # machine-readable (remedify-ready / CI)
 whyq explain scan.json --format json
 whyq explain scan.json --min-severity HIGH
