@@ -26,6 +26,12 @@
 With this, whyq spans seven tools across scan / runtime / IaC / cluster — all
 through one normalized finding and one six-field output.
 
+- MCP server (`whyq_mcp.py`, zero dependencies): exposes one tool
+  `explain_artifact` over newline-delimited JSON-RPC 2.0 stdio, so an AI agent
+  can hand over an artifact and get the deterministic understanding back
+  (offline template explainer). `artifact_path` is gated behind
+  `WHYQ_MCP_ALLOWED_DIR` with a path-traversal guard.
+
 ### Changed
 - New `--format markdown` (alias `md`): GitHub-flavored output with a
   severity-summary header and one section per finding — paste straight into an

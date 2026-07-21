@@ -27,4 +27,4 @@ Issues = "https://github.com/higakikeita/whyq/issues"
 whyq = "whyq:main"
 
 [tool.setuptools]
-py-modules = ["whyq"]
+py-modules = ["whyq", "whyq_mcp"]

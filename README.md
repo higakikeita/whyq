@@ -88,6 +88,28 @@ whyq explain scan.json --llm ollama:llama3.2     # fully local, no key
 
 The deterministic half — parse, severity, fix command, references — never touches the LLM and is regression-tested. Only the prose is model-generated. That keeps the audit trail intact ("the deterministic tool computes, the AI explains").
 
+## Use it from an AI agent (MCP)
+
+whyq ships an MCP server (`whyq_mcp.py`, zero dependencies) so an agent — Claude
+Desktop, Claude Code — can hand over an artifact and get the structured
+understanding back. The agent is the LLM; whyq gives it the deterministic
+what/why/severity/check/fix/refs, offline.
+
+```json
+{
+  "mcpServers": {
+    "whyq": {
+      "command": "python3",
+      "args": ["/path/to/whyq/whyq_mcp.py"]
+    }
+  }
+}
+```
+
+One tool, `explain_artifact`: pass `artifact_content` (JSON/JSONL) and optionally
+`format` / `min_severity`. Reading by `artifact_path` is off unless you set
+`WHYQ_MCP_ALLOWED_DIR`, and then only for files inside it (prompt-injection guard).
+
 ## Supported inputs
 
 | Tool | Status |
