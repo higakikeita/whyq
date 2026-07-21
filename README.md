@@ -4,6 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![Zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](whyq.py)
+[![PyPI](https://img.shields.io/pypi/v/whyq.svg)](https://pypi.org/project/whyq/)
 
 > **The artifact translator.** You already ran the scanner — whyq explains the file it left behind, offline, one grammar across every tool.
 
@@ -58,13 +59,16 @@ The space isn't empty, but the wedge is real and narrow:
 ## Quick start
 
 ```bash
-# zero-install (stdlib only, no dependencies)
+pip install whyq
+whyq explain scan.json
+
+# or zero-install (stdlib only, no dependencies)
 git clone https://github.com/higakikeita/whyq && cd whyq
 python3 whyq.py explain examples/trivy.json
 
 # machine-readable (remedify-ready / CI)
-python3 whyq.py explain scan.json --format json
-python3 whyq.py explain scan.json --min-severity HIGH
+whyq explain scan.json --format json
+whyq explain scan.json --min-severity HIGH
 ```
 
 ## LLM: BYO-key, and honest about it
