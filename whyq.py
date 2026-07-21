@@ -726,6 +726,31 @@ class TemplateExplainer:
         return "Review the finding against your environment before acting."
 
 
+# Fields worth handing the LLM as grounding, in priority order. Only those
+# present on a given finding are included — this is what keeps the prose
+# specific ("engine_version 13 -> 16", "fd.name /etc/shadow") instead of generic.
+_LLM_FACT_KEYS = ("action", "changed_keys", "message", "output", "reason",
+                  "proc", "proc_cmdline", "user", "container", "k8s_namespace",
+                  "fd_name", "ecosystem", "os_pkg", "count", "source", "type")
+
+
+def _llm_facts(f):
+    """Compact, factual context for the LLM — deterministic fields only, so the
+    model tightens the prose without a licence to hallucinate specifics."""
+    facts = [f"tool={f['tool']}", f"kind={f['kind']}", f"id={f['id']}",
+             f"subject={f['subject']}", f"severity={f['severity']}"]
+    if f.get("installed"):
+        facts.append(f"installed={f['installed']}")
+    if f.get("fixed"):
+        facts.append(f"fixed={f['fixed']}")
+    e = f.get("extra") or {}
+    for k in _LLM_FACT_KEYS:
+        v = e.get(k)
+        if v not in (None, "", [], {}):
+            facts.append(f"{k}={v}")
+    return "; ".join(facts)
+
+
 class HTTPExplainer:
     """BYO-key LLM explainer over stdlib urllib. Two providers for MVP:
     Anthropic (env ANTHROPIC_API_KEY) and Ollama (local, no key).
@@ -742,14 +767,18 @@ class HTTPExplainer:
 
     def explain(self, f):
         prompt = (
-            "You are explaining a single security finding to an engineer who "
-            "already has the scan. Be concrete and short.\n"
-            f"Tool: {f['tool']}  Kind: {f['kind']}  ID: {f['id']}\n"
-            f"Subject: {f['subject']}  Severity: {f['severity']}\n"
+            "You explain ONE security/IaC finding to an engineer who already ran "
+            "the tool and has the raw output in front of them.\n"
+            "Rules:\n"
+            "- Use ONLY the facts below. Never invent CVE details, version "
+            "numbers, commands, or file paths that aren't given.\n"
+            "- Be specific to THIS finding; do not just restate the title.\n"
+            "- Plain language, no marketing, no hedging. Two short sentences.\n\n"
             f"Title: {f['title']}\n"
-            "Return exactly two lines:\n"
-            "WHY: <why this matters, one sentence>\n"
-            "CHECK: <the first thing to verify, one sentence>"
+            f"Facts: {_llm_facts(f)}\n\n"
+            "Reply in EXACTLY two lines:\n"
+            "WHY: <the concrete risk — why this specific finding matters>\n"
+            "CHECK: <the single most useful thing to verify or do first>"
         )
         try:
             text = self._call(prompt)

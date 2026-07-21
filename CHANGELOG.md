@@ -36,6 +36,11 @@ through one normalized finding and one six-field output.
 - New `--format markdown` (alias `md`): GitHub-flavored output with a
   severity-summary header and one section per finding — paste straight into an
   issue, PR, or Slack. `text` and `json` unchanged.
+- Improved the BYO-key LLM prompt: it now grounds the model in the finding's
+  concrete facts (installed/fixed versions, Terraform action + changed fields,
+  runtime output, k8s reason, …) and explicitly forbids inventing specifics, so
+  the prose is about *this* finding instead of generic. Deterministic fields
+  still never touch the model; template fallback is unchanged.
 
 ## [0.1.0] - 2026-07-20
 

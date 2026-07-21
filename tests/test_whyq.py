@@ -405,6 +405,31 @@ class TestExplainerFallback(unittest.TestCase):
         self.assertEqual(ex.provider, "ollama")
         self.assertEqual(ex.model, "llama3.2")
 
+    def test_llm_facts_include_finding_specifics(self):
+        # terraform replace: the changed action must reach the prompt grounding
+        db = next(f for f in whyq.parse_terraform(load_example("terraform-plan.json"))
+                  if f["subject"] == "aws_db_instance.main")
+        facts = whyq._llm_facts(db)
+        self.assertIn("action=replace", facts)
+        self.assertIn("tool=terraform", facts)
+        self.assertIn("severity=HIGH", facts)
+
+    def test_llm_facts_include_versions_for_vulns(self):
+        v = next(f for f in whyq.parse_trivy(load_example("trivy.json"))
+                 if f["id"] == "CVE-2024-6119")
+        facts = whyq._llm_facts(v)
+        self.assertIn("installed=3.0.2-0ubuntu1.15", facts)
+        self.assertIn("fixed=3.0.2-0ubuntu1.18", facts)
+
+    def test_http_explainer_falls_back_without_key(self):
+        # anthropic with no API key must not raise — it falls back to template
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        f = whyq.parse_trivy(load_example("trivy.json"))[0]
+        ex = whyq.HTTPExplainer("anthropic")
+        why, check = ex.explain(f)
+        tmpl_why, tmpl_check = whyq.TemplateExplainer().explain(f)
+        self.assertEqual((why, check), (tmpl_why, tmpl_check))
+
 
 if __name__ == "__main__":
     unittest.main()
