@@ -93,6 +93,8 @@ The deterministic half — parse, severity, fix command, references — never to
 | Falco JSON / JSONL (runtime events; MITRE ATT&CK tags → refs) | ✅ |
 | Terraform plan JSON (`terraform show -json`: create/update/delete/replace + drift) | ✅ |
 | Sysdig Secure events (events feed; runtime detections) | ✅ |
+| Grype JSON (`grype -o json`) | ✅ |
+| OSV-Scanner JSON (`osv-scanner --format json`) | ✅ |
 
 A scan finding and a runtime event — two different tools, two different domains — land in the **same normalized shape** and flow through the **same six-field output**. That is the cross-tool wedge, not a slogan:
 

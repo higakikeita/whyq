@@ -90,6 +90,14 @@ def detect_format(data):
             return "trivy"
         if "Results" in data and isinstance(data["Results"], list):
             return "trivy"
+        # Grype: {"matches": [...], "source"/"distro"/"descriptor"}
+        if isinstance(data.get("matches"), list):
+            return "grype"
+        # OSV-Scanner: {"results": [{"packages": [...]}]}
+        res = data.get("results")
+        if (isinstance(res, list) and res and isinstance(res[0], dict)
+                and "packages" in res[0]):
+            return "osv"
         # Terraform plan: `terraform show -json <plan>`
         if "terraform_version" in data and "format_version" in data:
             return "terraform"
@@ -168,7 +176,8 @@ def parse_trivy(data):
                 fixed=v.get("FixedVersion"),
                 refs=refs[:5],
                 extra={"class": cls, "target": target,
-                       "pkg_type": result.get("Type")},
+                       "pkg_type": result.get("Type"),
+                       "os_pkg": cls == "os-pkgs"},
             ))
 
         for m in result.get("Misconfigurations", []) or []:
@@ -405,6 +414,100 @@ def parse_sysdig(data):
 
 
 # ---------------------------------------------------------------------------
+# Grype / OSV-Scanner parsers (more vuln scanners, same vulnerability grammar)
+# ---------------------------------------------------------------------------
+# Both are vulnerability scanners like Trivy, so they produce the SAME
+# `vulnerability` finding — and their fixes delegate to remedify exactly as
+# Trivy's do. The only per-tool work is reading each scanner's JSON shape and
+# marking whether a match is an OS package (remedify's turf) or an app
+# dependency (whyq can suggest the version pin directly).
+
+GRYPE_OS_TYPES = {"deb", "rpm", "apk", "dpkg", "rpmdb", "portage"}
+OSV_OS_ECOSYSTEMS = {"debian", "ubuntu", "alpine", "red hat", "rocky linux",
+                     "almalinux", "amazon linux", "suse", "opensuse", "wolfi",
+                     "chainguard", "mageia", "photon os"}
+
+
+@parser("grype")
+def parse_grype(data):
+    """Grype JSON (`grype -o json`). Shape: {"matches": [{"vulnerability":
+    {...}, "artifact": {...}}]}."""
+    findings = []
+    for m in data.get("matches") or []:
+        if not isinstance(m, dict):
+            continue
+        v = m.get("vulnerability") or {}
+        a = m.get("artifact") or {}
+        fix = v.get("fix") or {}
+        fixed = None
+        if fix.get("state") == "fixed":
+            versions = [x for x in (fix.get("versions") or []) if isinstance(x, str) and x]
+            fixed = versions[0] if versions else None
+        a_type = (a.get("type") or "").lower()
+        refs = [u for u in (v.get("urls") or []) if isinstance(u, str)]
+        findings.append(finding(
+            tool="grype", kind="vulnerability",
+            ident=v.get("id", "UNKNOWN"),
+            title=v.get("description") or v.get("id", ""),
+            severity=v.get("severity"),
+            subject=a.get("name", "unknown"),
+            installed=a.get("version"),
+            fixed=fixed,
+            refs=refs[:5],
+            extra={"pkg_type": a_type, "os_pkg": a_type in GRYPE_OS_TYPES},
+        ))
+    return findings
+
+
+def _osv_fixed(v):
+    for aff in v.get("affected") or []:
+        for rng in (aff.get("ranges") or []):
+            for ev in (rng.get("events") or []):
+                if isinstance(ev, dict) and ev.get("fixed"):
+                    return ev["fixed"]
+    return None
+
+
+def _osv_severity(v):
+    ds = v.get("database_specific") or {}
+    es = v.get("ecosystem_specific") or {}
+    return ds.get("severity") or es.get("severity")
+
+
+@parser("osv")
+def parse_osv(data):
+    """OSV-Scanner JSON (`osv-scanner --format json`). Shape: {"results":
+    [{"source": {...}, "packages": [{"package": {...}, "vulnerabilities":
+    [...]}]}]}."""
+    findings = []
+    for result in data.get("results") or []:
+        if not isinstance(result, dict):
+            continue
+        for p in result.get("packages") or []:
+            if not isinstance(p, dict):
+                continue
+            pkg = p.get("package") or {}
+            eco_base = (pkg.get("ecosystem") or "").split(":")[0].strip().lower()
+            os_pkg = eco_base in OSV_OS_ECOSYSTEMS
+            for v in p.get("vulnerabilities") or []:
+                if not isinstance(v, dict):
+                    continue
+                refs = [(r or {}).get("url") for r in (v.get("references") or [])]
+                findings.append(finding(
+                    tool="osv", kind="vulnerability",
+                    ident=v.get("id", "UNKNOWN"),
+                    title=v.get("summary") or v.get("id", ""),
+                    severity=_osv_severity(v),
+                    subject=pkg.get("name", "unknown"),
+                    installed=pkg.get("version"),
+                    fixed=_osv_fixed(v),
+                    refs=[r for r in refs if r][:5],
+                    extra={"ecosystem": pkg.get("ecosystem"), "os_pkg": os_pkg},
+                ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -606,7 +709,7 @@ def build_fix(f):
     owns distro-aware remediation. whyq stays the cross-tool *understanding* layer.
     """
     if f["kind"] == "vulnerability":
-        if f["extra"].get("class") == "os-pkgs" or f["extra"].get("pkg_type"):
+        if f["extra"].get("os_pkg"):
             return {"delegate": "remedify",
                     "command": "remedify <scan.json>",
                     "note": "OS-package remediation is remedify's job — "

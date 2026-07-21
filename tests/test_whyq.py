@@ -150,6 +150,70 @@ class TestSysdigParser(unittest.TestCase):
             self.assertEqual(set(f), trivy_keys)
 
 
+class TestGrypeParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_grype(load_example("grype.json"))
+
+    def test_detected_as_grype(self):
+        self.assertEqual(whyq.detect_format(load_example("grype.json")), "grype")
+
+    def test_count_and_kind(self):
+        self.assertEqual(len(self.findings), 2)
+        self.assertTrue(all(f["kind"] == "vulnerability" for f in self.findings))
+        self.assertTrue(all(f["tool"] == "grype" for f in self.findings))
+
+    def test_os_vs_app_package_flagged(self):
+        by_id = {f["id"]: f for f in self.findings}
+        self.assertTrue(by_id["CVE-2024-6119"]["extra"]["os_pkg"])          # deb
+        self.assertFalse(by_id["GHSA-jq35-85cw-4fx8"]["extra"]["os_pkg"])   # npm
+
+    def test_fixed_version_extracted(self):
+        libssl = next(f for f in self.findings if f["id"] == "CVE-2024-6119")
+        self.assertEqual(libssl["fixed"], "3.0.2-0ubuntu1.18")
+
+    def test_os_pkg_delegates_app_pkg_pins(self):
+        by_id = {f["id"]: f for f in self.findings}
+        self.assertEqual(whyq.build_fix(by_id["CVE-2024-6119"])["delegate"], "remedify")
+        app_fix = whyq.build_fix(by_id["GHSA-jq35-85cw-4fx8"])
+        self.assertNotIn("delegate", app_fix)
+        self.assertIn("7.5.4", app_fix["command"])
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
+class TestOsvParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_osv(load_example("osv-scanner.json"))
+
+    def test_detected_as_osv(self):
+        self.assertEqual(whyq.detect_format(load_example("osv-scanner.json")), "osv")
+
+    def test_count_and_tool(self):
+        self.assertEqual(len(self.findings), 2)
+        self.assertTrue(all(f["tool"] == "osv" for f in self.findings))
+
+    def test_fixed_version_from_ranges_events(self):
+        go = next(f for f in self.findings if f["id"] == "GO-2024-2687")
+        self.assertEqual(go["fixed"], "0.23.0")
+
+    def test_ecosystem_os_detection(self):
+        by_id = {f["id"]: f for f in self.findings}
+        self.assertFalse(by_id["GO-2024-2687"]["extra"]["os_pkg"])   # Go
+        self.assertTrue(by_id["CVE-2024-6119"]["extra"]["os_pkg"])   # Ubuntu:22.04
+
+    def test_severity_from_database_specific(self):
+        go = next(f for f in self.findings if f["id"] == "GO-2024-2687")
+        self.assertEqual(go["severity"], "HIGH")
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
 class TestJsonlLoader(unittest.TestCase):
     def test_plain_json_still_parsed(self):
         self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})

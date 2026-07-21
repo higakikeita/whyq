@@ -1,0 +1,37 @@
+{
+  "descriptor": {"name": "grype", "version": "0.79.0"},
+  "distro": {"name": "ubuntu", "version": "22.04"},
+  "source": {"type": "image", "target": {"userInput": "app:latest"}},
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "CVE-2024-6119",
+        "severity": "High",
+        "description": "openssl: denial of service in X.509 name checks",
+        "urls": ["https://nvd.nist.gov/vuln/detail/CVE-2024-6119"],
+        "fix": {"versions": ["3.0.2-0ubuntu1.18"], "state": "fixed"}
+      },
+      "artifact": {
+        "name": "libssl3",
+        "version": "3.0.2-0ubuntu1.15",
+        "type": "deb",
+        "locations": [{"path": "/usr/lib/x86_64-linux-gnu/libssl.so.3"}]
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "GHSA-jq35-85cw-4fx8",
+        "severity": "Medium",
+        "description": "Regular Expression Denial of Service in a dependency",
+        "urls": ["https://github.com/advisories/GHSA-jq35-85cw-4fx8"],
+        "fix": {"versions": ["7.5.4"], "state": "fixed"}
+      },
+      "artifact": {
+        "name": "word-wrap",
+        "version": "7.5.0",
+        "type": "npm",
+        "locations": [{"path": "/app/node_modules/word-wrap/package.json"}]
+      }
+    }
+  ]
+}

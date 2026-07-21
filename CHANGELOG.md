@@ -14,6 +14,10 @@
   `tool` differs. Numeric severity (0-7) maps to whyq's scale, labels
   (process/container/kubernetes) and MITRE TTPs are extracted. Tolerant of label
   key variation across sources.
+- Grype (`grype -o json`) and OSV-Scanner (`osv-scanner --format json`) parsers:
+  both are vulnerability scanners, so they share Trivy's `vulnerability` finding
+  and the same remedify hand-off. Each match is flagged OS-package (delegates to
+  remedify) vs app-dependency (whyq suggests the version pin directly).
 
 ## [0.1.0] - 2026-07-20
 
