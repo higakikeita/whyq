@@ -106,6 +106,13 @@ def detect_format(data):
                 and isinstance(data.get("items"), list) and data["items"]
                 and _looks_k8s_event(data["items"][0])):
             return "k8s"
+        # CloudTrail: {"Records": [ {eventSource, eventName, ...} ]}
+        recs = data.get("Records")
+        if (isinstance(recs, list) and recs and isinstance(recs[0], dict)
+                and _looks_cloudtrail(recs[0])):
+            return "cloudtrail"
+        if _looks_cloudtrail(data):              # single CloudTrail event
+            return "cloudtrail"
         # Terraform plan: `terraform show -json <plan>`
         if "terraform_version" in data and "format_version" in data:
             return "terraform"
@@ -137,6 +144,11 @@ def _looks_k8s_event(obj):
     if not isinstance(obj, dict) or "severity" in obj or "priority" in obj:
         return False
     return "involvedObject" in obj or ("reason" in obj and "message" in obj)
+
+
+def _looks_cloudtrail(obj):
+    return (isinstance(obj, dict) and "eventName" in obj
+            and ("eventSource" in obj or "eventVersion" in obj))
 
 
 def _looks_falco(obj):
@@ -599,6 +611,75 @@ def parse_k8s(data):
 
 
 # ---------------------------------------------------------------------------
+# AWS CloudTrail parser (`{"Records": [...]}`)
+# ---------------------------------------------------------------------------
+# An audit log, not a scanner. whyq translates one API call into "who did what,
+# where, and is it worth a second look." Sensitive/destructive calls, root
+# usage, and denied (errored) calls escalate; read-only calls stay LOW.
+
+CLOUDTRAIL_HIGH_RISK = {
+    "StopLogging", "DeleteTrail", "UpdateTrail", "PutEventSelectors",
+    "DeleteBucket", "PutBucketPolicy", "PutBucketAcl", "DeleteBucketPolicy",
+    "CreateUser", "CreateAccessKey", "AttachUserPolicy", "AttachRolePolicy",
+    "PutUserPolicy", "PutRolePolicy", "DeactivateMFADevice",
+    "DeleteVirtualMFADevice", "CreateLoginProfile", "UpdateLoginProfile",
+    "AuthorizeSecurityGroupIngress", "DisableKey", "ScheduleKeyDeletion",
+    "DeleteFlowLogs", "StopFlowLogs", "DeleteDetector", "DeleteMembers",
+}
+CLOUDTRAIL_DENIED = {"AccessDenied", "UnauthorizedOperation",
+                     "Client.UnauthorizedOperation"}
+
+
+def _cloudtrail_severity(e):
+    if (e.get("userIdentity") or {}).get("type") == "Root":
+        return "HIGH"
+    if e.get("eventName") in CLOUDTRAIL_HIGH_RISK:
+        return "HIGH"
+    if e.get("errorCode") in CLOUDTRAIL_DENIED:
+        return "MEDIUM"
+    if e.get("readOnly") is True:
+        return "LOW"
+    return "MEDIUM"
+
+
+@parser("cloudtrail")
+def parse_cloudtrail(data):
+    if isinstance(data, dict) and isinstance(data.get("Records"), list):
+        events = data["Records"]
+    elif isinstance(data, list):
+        events = data
+    else:
+        events = [data]
+
+    findings = []
+    for e in events:
+        if not isinstance(e, dict) or "eventName" not in e:
+            continue
+        ident = e.get("userIdentity") or {}
+        actor = (ident.get("userName") or ident.get("arn")
+                 or ident.get("type") or "unknown")
+        name = e.get("eventName")
+        src = e.get("eventSource", "aws")
+        findings.append(finding(
+            tool="cloudtrail", kind="audit_event",
+            ident=name,
+            title=f"{name} on {src}",
+            severity=_cloudtrail_severity(e),
+            subject=name,
+            extra={"actor": actor,
+                   "actor_type": ident.get("type"),
+                   "is_root": ident.get("type") == "Root",
+                   "source": src,
+                   "region": e.get("awsRegion"),
+                   "source_ip": e.get("sourceIPAddress"),
+                   "error_code": e.get("errorCode"),
+                   "read_only": e.get("readOnly"),
+                   "high_risk": name in CLOUDTRAIL_HIGH_RISK},
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # LLM layer (BYO-key) — OFF by default. See module docstring.
 # ---------------------------------------------------------------------------
 # Contract: an explainer takes a finding and returns (why, check) as strings.
@@ -673,6 +754,21 @@ class TemplateExplainer:
                         f"real problem, not just noise.")
             return (f"Kubernetes reported '{reason}' on {f['subject']} — an "
                     f"informational (Normal) event, usually fine on its own.")
+        if f["kind"] == "audit_event":
+            e = f["extra"]
+            actor = e.get("actor")
+            region = f" in {e.get('region')}" if e.get("region") else ""
+            base = f"{actor} called {f['subject']} on {e.get('source')}{region}"
+            if e.get("is_root"):
+                return (base + " as the ROOT account — root activity is almost "
+                        "never routine and is a top-tier alert.")
+            if e.get("error_code"):
+                return (base + f", but it was denied ({e['error_code']}) — a "
+                        "denied sensitive call can be reconnaissance or a "
+                        "misconfigured principal.")
+            if e.get("high_risk"):
+                return base + " — a sensitive or destructive control-plane action."
+            return base + "."
         return "This finding was reported by the scanner; see references."
 
     def _check(self, f):
@@ -723,6 +819,12 @@ class TemplateExplainer:
                         f"and its logs. A rising count means it's ongoing, not a "
                         f"one-off.")
             return "No action usually needed; confirm it's expected."
+        if f["kind"] == "audit_event":
+            e = f["extra"]
+            ip = f" from {e.get('source_ip')}" if e.get("source_ip") else ""
+            return (f"Confirm {e.get('actor')} was authorized to do this{ip}, and "
+                    f"tie it to a change ticket or known automation. If not, treat "
+                    f"the credential/session as compromised.")
         return "Review the finding against your environment before acting."
 
 
@@ -886,6 +988,10 @@ def build_fix(f):
         base = ("Not a patch — a cluster signal; investigate the object. The fix "
                 "depends on the reason")
         return {"note": f"{base} ({hint})." if hint else f"{base}."}
+    if f["kind"] == "audit_event":
+        return {"note": "Not a patch — an audit signal. If unauthorized: revoke "
+                        "the key/session, then review what else the actor did in "
+                        "the same window."}
     return {"note": "See references."}
 
 

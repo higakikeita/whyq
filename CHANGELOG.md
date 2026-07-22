@@ -23,8 +23,14 @@
   reasons (BackOff, OOMKilling, FailedScheduling, …) escalate to HIGH with a
   reason-specific hint. Tolerant of kubectl omitting per-item `kind` in a List.
 
-With this, whyq spans seven tools across scan / runtime / IaC / cluster — all
-through one normalized finding and one six-field output.
+- AWS CloudTrail parser (`{"Records": [...]}` or a single event): translates an
+  API call into "who did what, where, and is it worth a look." Root usage and
+  sensitive/destructive calls (StopLogging, DeleteTrail, CreateAccessKey, …) go
+  HIGH; denied calls (AccessDenied/UnauthorizedOperation) are MEDIUM; read-only
+  stays LOW. New `audit_event` finding kind.
+
+With this, whyq spans scan / runtime / IaC / cluster / cloud-audit — all through
+one normalized finding and one six-field output.
 
 - MCP server (`whyq_mcp.py`, zero dependencies): exposes one tool
   `explain_artifact` over newline-delimited JSON-RPC 2.0 stdio, so an AI agent

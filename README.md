@@ -121,6 +121,7 @@ One tool, `explain_artifact`: pass `artifact_content` (JSON/JSONL) and optionall
 | Grype JSON (`grype -o json`) | ✅ |
 | OSV-Scanner JSON (`osv-scanner --format json`) | ✅ |
 | Kubernetes events (`kubectl get events -o json`) | ✅ |
+| AWS CloudTrail (`{"Records": […]}`; sensitive/root/denied calls escalate) | ✅ |
 
 A scan finding and a runtime event — two different tools, two different domains — land in the **same normalized shape** and flow through the **same six-field output**. That is the cross-tool wedge, not a slogan:
 

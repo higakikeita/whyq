@@ -249,6 +249,46 @@ class TestK8sEventParser(unittest.TestCase):
             self.assertEqual(set(f), trivy_keys)
 
 
+class TestCloudTrailParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_cloudtrail(load_example("cloudtrail.json"))
+
+    def test_detected_as_cloudtrail(self):
+        self.assertEqual(
+            whyq.detect_format(load_example("cloudtrail.json")), "cloudtrail")
+
+    def test_records_parsed(self):
+        self.assertEqual(len(self.findings), 4)
+        self.assertTrue(all(f["kind"] == "audit_event" for f in self.findings))
+        self.assertTrue(all(f["tool"] == "cloudtrail" for f in self.findings))
+
+    def test_severity_rules(self):
+        sev = {f["id"]: f["severity"] for f in self.findings}
+        self.assertEqual(sev["StopLogging"], "HIGH")        # high-risk action
+        self.assertEqual(sev["GetObject"], "LOW")           # read-only
+        self.assertEqual(sev["RunInstances"], "MEDIUM")     # denied (errorCode)
+        self.assertEqual(sev["ConsoleLogin"], "HIGH")       # root
+
+    def test_root_flagged(self):
+        login = next(f for f in self.findings if f["id"] == "ConsoleLogin")
+        self.assertTrue(login["extra"]["is_root"])
+
+    def test_denied_call_carries_error_code(self):
+        run = next(f for f in self.findings if f["id"] == "RunInstances")
+        self.assertEqual(run["extra"]["error_code"], "Client.UnauthorizedOperation")
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+    def test_fix_is_audit_guidance(self):
+        f = self.findings[0]
+        fix = whyq.build_fix(f)
+        self.assertNotIn("delegate", fix)
+        self.assertIn("audit signal", fix["note"])
+
+
 class TestJsonlLoader(unittest.TestCase):
     def test_plain_json_still_parsed(self):
         self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})
