@@ -289,6 +289,64 @@ class TestCloudTrailParser(unittest.TestCase):
         self.assertIn("audit signal", fix["note"])
 
 
+class TestGitleaksParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_gitleaks(load_example("gitleaks.json"))
+
+    def test_detected_as_gitleaks(self):
+        self.assertEqual(whyq.detect_format(load_example("gitleaks.json")), "gitleaks")
+
+    def test_reuses_secret_kind(self):
+        self.assertEqual(len(self.findings), 2)
+        for f in self.findings:
+            self.assertEqual(f["kind"], "secret")
+            self.assertEqual(f["tool"], "gitleaks")
+            self.assertEqual(f["severity"], "HIGH")
+
+    def test_subject_is_file_and_line_carried(self):
+        aws = next(f for f in self.findings if f["id"] == "aws-access-token")
+        self.assertEqual(aws["subject"], "config/prod.env")
+        self.assertEqual(aws["extra"]["line"], 12)
+
+    def test_fix_is_rotate_and_purge(self):
+        fix = whyq.build_fix(self.findings[0])
+        self.assertIn("Rotate", fix["note"])
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
+class TestCheckovParser(unittest.TestCase):
+    def setUp(self):
+        self.findings = whyq.parse_checkov(load_example("checkov.json"))
+
+    def test_detected_as_checkov(self):
+        self.assertEqual(whyq.detect_format(load_example("checkov.json")), "checkov")
+
+    def test_only_failed_checks_reused_as_misconfig(self):
+        # 2 failed_checks become findings; passed_checks are ignored
+        self.assertEqual(len(self.findings), 2)
+        for f in self.findings:
+            self.assertEqual(f["kind"], "misconfiguration")
+            self.assertEqual(f["tool"], "checkov")
+
+    def test_severity_default_when_absent(self):
+        sev = {f["id"]: f["severity"] for f in self.findings}
+        self.assertEqual(sev["CKV_AWS_20"], "HIGH")     # explicit
+        self.assertEqual(sev["CKV_AWS_18"], "MEDIUM")   # omitted -> default
+
+    def test_guideline_becomes_ref(self):
+        c = next(f for f in self.findings if f["id"] == "CKV_AWS_20")
+        self.assertTrue(c["refs"][0].startswith("https://"))
+
+    def test_same_normalized_shape(self):
+        trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
+        for f in self.findings:
+            self.assertEqual(set(f), trivy_keys)
+
+
 class TestJsonlLoader(unittest.TestCase):
     def test_plain_json_still_parsed(self):
         self.assertEqual(whyq.parse_json_or_jsonl('{"a": 1}'), {"a": 1})

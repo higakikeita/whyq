@@ -1,0 +1,31 @@
+{
+  "check_type": "terraform",
+  "results": {
+    "passed_checks": [
+      {"check_id": "CKV_AWS_21", "check_name": "S3 versioning enabled", "resource": "aws_s3_bucket.data"}
+    ],
+    "failed_checks": [
+      {
+        "check_id": "CKV_AWS_20",
+        "check_name": "S3 Bucket has an ACL defined which allows public READ access",
+        "file_path": "/main.tf",
+        "file_line_range": [1, 12],
+        "resource": "aws_s3_bucket.data",
+        "severity": "HIGH",
+        "check_class": "checkov.terraform.checks.resource.aws.S3PublicACLRead",
+        "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-1-acl-read-permission-everyone"
+      },
+      {
+        "check_id": "CKV_AWS_18",
+        "check_name": "Ensure the S3 bucket has access logging enabled",
+        "file_path": "/main.tf",
+        "file_line_range": [1, 12],
+        "resource": "aws_s3_bucket.data",
+        "check_class": "checkov.terraform.checks.resource.aws.S3AccessLogs",
+        "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference/aws-policies/s3-policies/s3-13-enable-logging"
+      }
+    ],
+    "parsing_errors": []
+  },
+  "summary": {"passed": 1, "failed": 2, "parsing_errors": 0}
+}

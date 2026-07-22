@@ -1,0 +1,30 @@
+[
+  {
+    "Description": "AWS Access Key",
+    "RuleID": "aws-access-token",
+    "File": "config/prod.env",
+    "StartLine": 12,
+    "EndLine": 12,
+    "Secret": "AKIAIOSFODNN7EXAMPLE",
+    "Match": "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE",
+    "Commit": "9f2c1a7e",
+    "Author": "alice",
+    "Email": "alice@example.com",
+    "Date": "2026-07-18T09:12:00Z",
+    "Fingerprint": "9f2c1a7e:config/prod.env:aws-access-token:12"
+  },
+  {
+    "Description": "Generic API Key",
+    "RuleID": "generic-api-key",
+    "File": "src/client.py",
+    "StartLine": 44,
+    "EndLine": 44,
+    "Secret": "REDACTED",
+    "Match": "api_key = \"REDACTED\"",
+    "Commit": "3b8d0c11",
+    "Author": "bob",
+    "Email": "bob@example.com",
+    "Date": "2026-07-19T14:03:00Z",
+    "Fingerprint": "3b8d0c11:src/client.py:generic-api-key:44"
+  }
+]

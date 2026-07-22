@@ -29,8 +29,18 @@
   HIGH; denied calls (AccessDenied/UnauthorizedOperation) are MEDIUM; read-only
   stays LOW. New `audit_event` finding kind.
 
-With this, whyq spans scan / runtime / IaC / cluster / cloud-audit — all through
-one normalized finding and one six-field output.
+- gitleaks parser (`gitleaks detect -f json`): committed secrets, reusing the
+  `secret` finding — subject is the file, line/commit/author in extra, fix is
+  rotate-then-purge-history.
+- Checkov parser (`checkov -o json`): failed IaC checks, reusing the
+  `misconfiguration` finding. Only `failed_checks` become findings; the
+  `guideline` URL becomes the reference; missing severity defaults to MEDIUM.
+  Accepts a single framework result or a list of them.
+
+With this, whyq spans ten tools across scan / runtime / IaC / cluster /
+cloud-audit / secrets — all through one normalized finding and one six-field
+output. New tools mostly reuse existing finding kinds (secret, misconfiguration,
+vulnerability), which is the point: the grammar holds.
 
 - MCP server (`whyq_mcp.py`, zero dependencies): exposes one tool
   `explain_artifact` over newline-delimited JSON-RPC 2.0 stdio, so an AI agent

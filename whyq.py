@@ -99,6 +99,9 @@ def detect_format(data):
         if (isinstance(res, list) and res and isinstance(res[0], dict)
                 and "packages" in res[0]):
             return "osv"
+        # Checkov: {"check_type": ..., "results": {"failed_checks": [...]}}
+        if _looks_checkov(data):
+            return "checkov"
         # Kubernetes events: `kubectl get events -o json` (List) or single Event
         if data.get("kind") == "Event":
             return "k8s"
@@ -128,14 +131,36 @@ def detect_format(data):
         if _looks_falco(data):
             return "falco"
     if isinstance(data, list) and data:
-        if isinstance(data[0], dict) and _looks_sysdig(data[0]):
+        first = data[0]
+        if isinstance(first, dict) and _looks_gitleaks(first):
+            return "gitleaks"
+        if isinstance(first, dict) and _looks_checkov(first):
+            return "checkov"
+        if isinstance(first, dict) and _looks_sysdig(first):
             return "sysdig"
         # Falco JSONL / array of events
-        if isinstance(data[0], dict) and _looks_falco(data[0]):
+        if isinstance(first, dict) and _looks_falco(first):
             return "falco"
-        if isinstance(data[0], dict) and _looks_k8s_event(data[0]):
+        if isinstance(first, dict) and _looks_cloudtrail(first):
+            return "cloudtrail"
+        if isinstance(first, dict) and _looks_k8s_event(first):
             return "k8s"
     return None
+
+
+def _looks_gitleaks(obj):
+    return (isinstance(obj, dict) and "RuleID" in obj
+            and ("File" in obj or "Secret" in obj or "Match" in obj))
+
+
+def _looks_checkov(obj):
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("check_type") and isinstance(obj.get("results"), dict):
+        return True
+    results = obj.get("results")
+    return (isinstance(results, dict)
+            and ("failed_checks" in results or "passed_checks" in results))
 
 
 def _looks_k8s_event(obj):
@@ -676,6 +701,65 @@ def parse_cloudtrail(data):
                    "read_only": e.get("readOnly"),
                    "high_risk": name in CLOUDTRAIL_HIGH_RISK},
         ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# gitleaks parser (`gitleaks detect -f json`) — reuses the `secret` grammar
+# ---------------------------------------------------------------------------
+
+@parser("gitleaks")
+def parse_gitleaks(data):
+    items = data if isinstance(data, list) else [data]
+    findings = []
+    for g in items:
+        if not isinstance(g, dict) or "RuleID" not in g:
+            continue
+        file = g.get("File") or "unknown"
+        findings.append(finding(
+            tool="gitleaks", kind="secret",
+            ident=g.get("RuleID", "UNKNOWN"),
+            title=g.get("Description") or g.get("RuleID", ""),
+            severity="HIGH",   # a committed live credential is not a maybe
+            subject=file,
+            extra={"line": g.get("StartLine"), "commit": g.get("Commit"),
+                   "rule": g.get("RuleID"), "author": g.get("Author"),
+                   "file": file},
+        ))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Checkov parser (`checkov -o json`) — reuses the `misconfiguration` grammar
+# ---------------------------------------------------------------------------
+# Only failed_checks become findings; passed ones are noise. Accepts a single
+# framework result or a list of them (checkov emits a list for multi-framework).
+
+@parser("checkov")
+def parse_checkov(data):
+    frameworks = data if isinstance(data, list) else [data]
+    findings = []
+    for fw in frameworks:
+        if not isinstance(fw, dict):
+            continue
+        results = fw.get("results") or {}
+        for c in results.get("failed_checks") or []:
+            if not isinstance(c, dict):
+                continue
+            refs = [c["guideline"]] if c.get("guideline") else []
+            findings.append(finding(
+                tool="checkov", kind="misconfiguration",
+                ident=c.get("check_id", "UNKNOWN"),
+                title=c.get("check_name") or c.get("check_id", ""),
+                severity=c.get("severity") or "MEDIUM",   # checkov often omits it
+                subject=c.get("resource") or c.get("file_path") or "resource",
+                refs=refs,
+                extra={"file": c.get("file_path"),
+                       "resource": c.get("resource"),
+                       "lines": c.get("file_line_range"),
+                       "check_class": c.get("check_class"),
+                       "resolution": None, "message": None},
+            ))
     return findings
 
 
