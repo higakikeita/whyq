@@ -10,9 +10,11 @@ whyq explains it — offline, no cluster, no connection, one grammar across tool
 
     what        何が       — what the finding actually is
     why         なぜ       — why it matters (LLM or template)
-    severity    危険度     — how bad, normalized
+    severity    危険度     — quoted from the input where it has one
+                             (severity_source says input / derived / absent)
     check       まず確認   — what to verify first (LLM or template)
-    fix         修正       — the fix command (deterministic; OS pkgs -> remedify)
+    fix         修正       — hand-off or acceptance condition, never a
+                             fix command whyq invented (vulns -> remedify)
     refs        参考URL    — authoritative advisories
 
 Usage:
@@ -48,13 +50,23 @@ SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 # "one grammar across tools" — add a parser, not a new output path.
 
 def finding(tool, kind, ident, title, severity, subject,
-            installed=None, fixed=None, refs=None, extra=None):
+            installed=None, fixed=None, refs=None, extra=None,
+            severity_source="input"):
+    # Role split (2026-12-29): whyq explains, it does not re-judge severity.
+    # severity_source records provenance so a derived value (terraform
+    # action, k8s reason, cloudtrail risk, committed secret) is never
+    # mistaken for the source tool's own judgement, and an absent one is
+    # UNKNOWN rather than an invented default.
+    if not severity:
+        severity_source = "absent"
     return {
         "tool": tool,            # source tool: "trivy", "falco", ...
         "kind": kind,            # "vulnerability" | "misconfiguration" | "secret"
         "id": ident,             # CVE-... / rule id / check id
         "title": title or "",
         "severity": normalize_severity(severity),
+        "severity_raw": None if severity is None else str(severity),
+        "severity_source": severity_source,  # input | derived | absent
         "subject": subject,      # package name / resource / file — what it's about
         "installed": installed,  # current version (vuln only)
         "fixed": fixed,          # fixed version (vuln only)
@@ -365,7 +377,7 @@ def parse_terraform(data):
             tool="terraform", kind="change",
             ident=addr,
             title=f"{action} {rc.get('type', 'resource')}",
-            severity=TF_ACTION_SEVERITY[action],
+            severity=TF_ACTION_SEVERITY[action], severity_source="derived",
             subject=addr,
             extra={"action": action,
                    "actions": change.get("actions"),
@@ -382,7 +394,7 @@ def parse_terraform(data):
             tool="terraform", kind="drift",
             ident=addr,
             title=f"drift {rd.get('type', 'resource')}",
-            severity="MEDIUM",
+            severity="MEDIUM", severity_source="derived",
             subject=addr,
             extra={"type": rd.get("type"), "provider": rd.get("provider_name")},
         ))
@@ -621,7 +633,7 @@ def parse_k8s(data):
             tool="k8s", kind="k8s_event",
             ident=reason,
             title=f"{reason} on {subject}",
-            severity=_k8s_severity(etype, reason),
+            severity=_k8s_severity(etype, reason), severity_source="derived",
             subject=subject,
             extra={"reason": reason, "type": etype,
                    "message": e.get("message"),
@@ -689,7 +701,7 @@ def parse_cloudtrail(data):
             tool="cloudtrail", kind="audit_event",
             ident=name,
             title=f"{name} on {src}",
-            severity=_cloudtrail_severity(e),
+            severity=_cloudtrail_severity(e), severity_source="derived",
             subject=name,
             extra={"actor": actor,
                    "actor_type": ident.get("type"),
@@ -720,7 +732,7 @@ def parse_gitleaks(data):
             tool="gitleaks", kind="secret",
             ident=g.get("RuleID", "UNKNOWN"),
             title=g.get("Description") or g.get("RuleID", ""),
-            severity="HIGH",   # a committed live credential is not a maybe
+            severity="HIGH", severity_source="derived",  # committed credential
             subject=file,
             extra={"line": g.get("StartLine"), "commit": g.get("Commit"),
                    "rule": g.get("RuleID"), "author": g.get("Author"),
@@ -751,7 +763,7 @@ def parse_checkov(data):
                 tool="checkov", kind="misconfiguration",
                 ident=c.get("check_id", "UNKNOWN"),
                 title=c.get("check_name") or c.get("check_id", ""),
-                severity=c.get("severity") or "MEDIUM",   # checkov often omits it
+                severity=c.get("severity"),   # often omitted -> UNKNOWN, not invented
                 subject=c.get("resource") or c.get("file_path") or "resource",
                 refs=refs,
                 extra={"file": c.get("file_path"),
@@ -1029,54 +1041,79 @@ def make_explainer(spec):
 # ---------------------------------------------------------------------------
 
 def build_fix(f):
-    """Deterministic fix guidance.
+    """Hand-off / acceptance condition — never a fix command whyq invented.
 
-    Boundary with remedify (ADR-0006 / whyq-dev C-3): whyq does NOT re-implement
-    vuln->fix command generation for OS packages. It hands off to remedify, which
-    owns distro-aware remediation. whyq stays the cross-tool *understanding* layer.
+    Role split (2026-12-29): remedify decides the fix (and verifies it
+    landed); tfdrift-falco proves the change; whyq explains the reason.
+    So this field says who decides, or what a fix must achieve for the
+    finding to count as addressed — the exact command is not whyq's call.
     """
     if f["kind"] == "vulnerability":
-        if f["extra"].get("os_pkg"):
-            return {"delegate": "remedify",
-                    "command": "remedify <scan.json>",
-                    "note": "OS-package remediation is remedify's job — "
-                            "it computes the exact distro-aware command."}
-        if f["fixed"]:
-            return {"command": f"upgrade {f['subject']} to {f['fixed']}",
-                    "note": "Application dependency — pin the fixed version."}
-        return {"note": "No fixed version published; mitigate rather than patch."}
+        acceptance = (f"{f['subject']} at {f['fixed']} or later"
+                      if f["fixed"] else
+                      "no fixed version published; exposure mitigated or "
+                      "explicitly accepted")
+        return {"type": "delegate", "delegate": "remedify",
+                "command": "remedify <scan.json>",
+                "acceptance": acceptance,
+                "note": "Remediation is remedify's decision — it computes "
+                        "the exact distro/package-aware change and verifies "
+                        "it landed. whyq explains why it matters."}
     if f["kind"] == "misconfiguration":
-        return {"note": f["extra"].get("resolution")
-                or "Apply the resolution from the advisory below."}
+        return {"type": "acceptance",
+                "acceptance": f["extra"].get("resolution")
+                or "the configuration no longer fails this check",
+                "note": "Apply the resolution from the advisory below; "
+                        "the exact change is the owning team's decision."}
     if f["kind"] == "secret":
-        return {"note": "Rotate the credential, then remove it from history "
-                        "(e.g. git filter-repo / BFG)."}
+        return {"type": "acceptance",
+                "acceptance": "credential rotated/revoked and removed "
+                              "from history",
+                "note": "Rotate the credential, then remove it from history "
+                        "(e.g. git filter-repo / BFG). Rotation first — "
+                        "purging history does not un-leak it."}
     if f["kind"] == "runtime_event":
-        # Runtime detection is not a patch — the "fix" is triage/response, and
-        # whyq deliberately does not automate response actions.
-        return {"note": "Runtime signal, not a patch: triage the process/"
+        return {"type": "response",
+                "acceptance": "process/container triaged; malicious "
+                              "activity contained",
+                "note": "Runtime signal, not a patch: triage the process/"
                         "container and respond (isolate/kill) only after "
                         "confirming it's malicious."}
     if f["kind"] == "change":
         if f["extra"].get("action") in ("delete", "replace"):
-            return {"note": "Destructive — review carefully; if intended, "
-                            "`terraform apply` (consider -target or lifecycle "
-                            "guards to scope the blast radius)."}
-        return {"command": "terraform apply",
-                "note": "Review the plan, then apply."}
+            return {"type": "acceptance",
+                    "acceptance": "destructive change reviewed and "
+                                  "explicitly approved before apply",
+                    "note": "Destructive — review carefully; consider "
+                            "-target or lifecycle guards to scope the "
+                            "blast radius."}
+        return {"type": "acceptance",
+                "acceptance": "plan reviewed; applied state matches it",
+                "note": "Review the plan, then apply through your normal "
+                        "change process."}
     if f["kind"] == "drift":
-        return {"note": "`terraform apply` to reconcile to code, or import/"
-                        "refactor to adopt the out-of-band change."}
+        return {"type": "acceptance",
+                "acceptance": "real state and code agree again, either "
+                              "direction recorded",
+                "note": "Reconcile to code, or import/refactor to adopt "
+                        "the out-of-band change — tfdrift-falco proves "
+                        "which happened."}
     if f["kind"] == "k8s_event":
         hint = K8S_FIX_HINTS.get(f["extra"].get("reason"))
-        base = ("Not a patch — a cluster signal; investigate the object. The fix "
-                "depends on the reason")
-        return {"note": f"{base} ({hint})." if hint else f"{base}."}
+        base = ("Not a patch — a cluster signal; investigate the object. "
+                "The fix depends on the reason")
+        return {"type": "response",
+                "acceptance": "object healthy; event no longer recurring",
+                "note": f"{base} ({hint})." if hint else f"{base}."}
     if f["kind"] == "audit_event":
-        return {"note": "Not a patch — an audit signal. If unauthorized: revoke "
-                        "the key/session, then review what else the actor did in "
-                        "the same window."}
-    return {"note": "See references."}
+        return {"type": "response",
+                "acceptance": "actor confirmed authorized, or key/session "
+                              "revoked and window reviewed",
+                "note": "Not a patch — an audit signal. If unauthorized: "
+                        "revoke the key/session, then review what else "
+                        "the actor did in the same window."}
+    return {"type": "acceptance", "acceptance": "see references",
+            "note": "See references."}
 
 
 def build_explanation(f, explainer):
@@ -1089,6 +1126,8 @@ def build_explanation(f, explainer):
         "what": f["title"] or f["id"],
         "why": why,
         "severity": f["severity"],
+        "severity_raw": f.get("severity_raw"),
+        "severity_source": f.get("severity_source", "input"),
         "check": check,
         "fix": build_fix(f),
         "refs": f["refs"],
@@ -1112,7 +1151,14 @@ def _fix_line(fix):
     """One-line fix summary shared by the text and markdown renderers."""
     if fix.get("delegate"):
         return f"{fix['command']}  ({fix['note']})"
-    return fix.get("command") or fix.get("note") or "-"
+    return fix.get("note") or fix.get("acceptance") or "-"
+
+
+def _severity_label(e):
+    """Derived severity is marked, never passed off as the tool's own."""
+    if e.get("severity_source") == "derived":
+        return f"{e['severity']} (derived)"
+    return e["severity"]
 
 
 def _severity_summary(explanations):
@@ -1129,7 +1175,7 @@ def _severity_summary(explanations):
 def render_text(explanations):
     lines = []
     for e in explanations:
-        lines.append(f"■ {e['what']}  [{e['severity']}]  ({e['id']})")
+        lines.append(f"■ {e['what']}  [{_severity_label(e)}]  ({e['id']})")
         lines.append(f"  何が:   {e['subject']} — {e['kind']}")
         lines.append(f"  なぜ:   {e['why']}")
         lines.append(f"  確認:   {e['check']}")
@@ -1153,7 +1199,7 @@ def render_markdown(explanations):
         return "\n".join(out)
     for e in explanations:
         emoji = SEVERITY_EMOJI.get(e["severity"], "")
-        out.append(f"\n## {emoji} {e['severity']} — {e['what']} (`{e['id']}`)")
+        out.append(f"\n## {emoji} {_severity_label(e)} — {e['what']} (`{e['id']}`)")
         out.append(f"- **何が / What:** {e['subject']} — {e['kind']} (via {e['tool']})")
         out.append(f"- **なぜ / Why:** {e['why']}")
         out.append(f"- **まず確認 / Check:** {e['check']}")
