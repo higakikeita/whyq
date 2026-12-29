@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 - Explanation-quality eval set (`eval/cases.json`, 10 cases — one per
   parser) and runner (`eval/run_eval.py`): scores why/check elements,
