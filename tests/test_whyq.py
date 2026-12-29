@@ -46,8 +46,9 @@ class TestTrivyParser(unittest.TestCase):
         self.assertEqual(kinds, ["misconfiguration", "vulnerability", "vulnerability"])
 
     def test_normalized_shape(self):
-        keys = {"tool", "kind", "id", "title", "severity",
-                "subject", "installed", "fixed", "refs", "extra"}
+        keys = {"tool", "kind", "id", "title", "severity", "severity_raw",
+                "severity_source", "subject", "installed", "fixed", "refs",
+                "extra"}
         for f in self.findings:
             self.assertEqual(set(f), keys)
 
@@ -171,12 +172,13 @@ class TestGrypeParser(unittest.TestCase):
         libssl = next(f for f in self.findings if f["id"] == "CVE-2024-6119")
         self.assertEqual(libssl["fixed"], "3.0.2-0ubuntu1.18")
 
-    def test_os_pkg_delegates_app_pkg_pins(self):
+    def test_all_vulns_delegate_to_remedify(self):
+        # Role split: remedify decides every fix; whyq states acceptance.
         by_id = {f["id"]: f for f in self.findings}
         self.assertEqual(whyq.build_fix(by_id["CVE-2024-6119"])["delegate"], "remedify")
         app_fix = whyq.build_fix(by_id["GHSA-jq35-85cw-4fx8"])
-        self.assertNotIn("delegate", app_fix)
-        self.assertIn("7.5.4", app_fix["command"])
+        self.assertEqual(app_fix["delegate"], "remedify")
+        self.assertIn("7.5.4", app_fix["acceptance"])
 
     def test_same_normalized_shape(self):
         trivy_keys = set(whyq.parse_trivy(load_example("trivy.json"))[0])
@@ -332,10 +334,12 @@ class TestCheckovParser(unittest.TestCase):
             self.assertEqual(f["kind"], "misconfiguration")
             self.assertEqual(f["tool"], "checkov")
 
-    def test_severity_default_when_absent(self):
-        sev = {f["id"]: f["severity"] for f in self.findings}
-        self.assertEqual(sev["CKV_AWS_20"], "HIGH")     # explicit
-        self.assertEqual(sev["CKV_AWS_18"], "MEDIUM")   # omitted -> default
+    def test_severity_absent_is_unknown_not_invented(self):
+        by_id = {f["id"]: f for f in self.findings}
+        self.assertEqual(by_id["CKV_AWS_20"]["severity"], "HIGH")  # explicit
+        self.assertEqual(by_id["CKV_AWS_20"]["severity_source"], "input")
+        self.assertEqual(by_id["CKV_AWS_18"]["severity"], "UNKNOWN")
+        self.assertEqual(by_id["CKV_AWS_18"]["severity_source"], "absent")
 
     def test_guideline_becomes_ref(self):
         c = next(f for f in self.findings if f["id"] == "CKV_AWS_20")
@@ -405,9 +409,11 @@ class TestTerraformParser(unittest.TestCase):
         self.assertNotIn("command", fix)         # no blind `terraform apply`
         self.assertNotIn("delegate", fix)
 
-    def test_create_fix_offers_apply(self):
+    def test_create_fix_is_acceptance_not_command(self):
         s3 = next(f for f in self.findings if f["subject"] == "aws_s3_bucket.logs")
-        self.assertEqual(whyq.build_fix(s3)["command"], "terraform apply")
+        fix = whyq.build_fix(s3)
+        self.assertNotIn("command", fix)
+        self.assertEqual(fix["type"], "acceptance")
 
 
 class TestSeverity(unittest.TestCase):
@@ -450,7 +456,8 @@ class TestOutputSchema(unittest.TestCase):
             self.assertEqual(
                 set(e),
                 {"id", "subject", "kind", "tool", "what", "why",
-                 "severity", "check", "fix", "refs"})
+                 "severity", "severity_raw", "severity_source",
+                 "check", "fix", "refs"})
 
     def test_min_severity_filter(self):
         findings = whyq.parse_trivy(load_example("trivy.json"))
@@ -531,3 +538,37 @@ class TestExplainerFallback(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSeverityProvenance(unittest.TestCase):
+    """Issue #2: severity is quoted, derived, or absent — never invented
+    silently, and fix is a hand-off/acceptance, not a whyq command."""
+
+    def test_input_severity_quoted_with_raw(self):
+        f = whyq.parse_trivy(load_example("trivy.json"))[0]
+        self.assertEqual(f["severity_source"], "input")
+        self.assertIsNotNone(f["severity_raw"])
+
+    def test_derived_severity_marked(self):
+        for name, parser in [("terraform-plan.json", whyq.parse_terraform),
+                             ("k8s-events.json", whyq.parse_k8s),
+                             ("cloudtrail.json", whyq.parse_cloudtrail),
+                             ("gitleaks.json", whyq.parse_gitleaks)]:
+            for f in parser(load_example(name)):
+                self.assertEqual(f["severity_source"], "derived", name)
+
+    def test_derived_label_rendered(self):
+        findings = whyq.parse_terraform(load_example("terraform-plan.json"))
+        e = whyq.build_explanation(findings[0], whyq.TemplateExplainer())
+        self.assertIn("(derived)", whyq.render_text([e]))
+
+    def test_no_fix_command_except_delegate(self):
+        import glob
+        for path in sorted(glob.glob(os.path.join(EXAMPLES, "*.json"))):
+            data = whyq.load(path)
+            for f in whyq.PARSERS[whyq.detect_format(data)](data):
+                fix = whyq.build_fix(f)
+                self.assertIn(fix["type"],
+                              ("delegate", "acceptance", "response"), path)
+                if "command" in fix:
+                    self.assertEqual(fix.get("delegate"), "remedify", path)
