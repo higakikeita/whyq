@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "whyq"
-version = "0.1.0"
-description = "Translate any security/IaC tool's output file into human language — offline, no cluster, one grammar across tools"
+version = "0.2.0"
+description = "WhyQ explains the reason — why a change or vulnerability matters and why the fix is the fix, offline, one grammar across tools"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Keita Higaki" }]
