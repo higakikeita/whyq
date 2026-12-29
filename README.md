@@ -6,7 +6,9 @@
 [![Zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](whyq.py)
 [![PyPI](https://img.shields.io/pypi/v/whyq.svg)](https://pypi.org/project/whyq/)
 
-> **The artifact translator.** You already ran the scanner — whyq explains the file it left behind, offline, one grammar across every tool.
+> **WhyQ explains the reason.** なぜその変化や脆弱性が問題なのか、なぜその修正なのかを、人間が納得できる形で説明する。
+>
+> You already ran the scanner — whyq explains the file it left behind, offline, one grammar across every tool.
 
 `whyq explain <file>` reads a security/IaC tool's **output file** — Trivy, Falco, Terraform plans, Sysdig Secure events, Grype, OSV-Scanner, Kubernetes events, AWS CloudTrail, gitleaks, and Checkov today — and returns six things for every finding:
 
@@ -29,22 +31,31 @@ $ whyq explain scan.json
   参考:   https://avd.aquasec.com/nvd/cve-2024-6119
 ```
 
-## Where whyq sits: detect → **understand** → fix
+## Where whyq sits: proof → decision → **explanation**
 
-whyq is the *understanding* layer of a three-part story about **contextualizing detection**:
+whyq is the *explanation* layer of a three-part story. Each tool owns one verb:
 
 ```
-detect ──────────►  understand  ──────────►  fix
-(tfdrift, trivy,     (whyq)                   (remedify)
- falco, sysdig…)     what/why/severity        distro-aware
-                     /check/fix/refs          remediation commands
+proof of change ──►  remediation decision ──►  explanation of the reason
+(tfdrift-falco)      (remedify)               (whyq)
+what changed,        what to fix,             why it matters,
+with evidence        deterministically        why this fix,
+                                              what to check,
+                                              what is still unknown
 ```
 
-- **[tfdrift-falco](https://github.com/higakikeita/tfdrift-falco)** and other scanners *detect*.
-- **whyq** turns their raw output into something a human can act on.
-- **[remedify](https://github.com/higakikeita/remedify)** owns the last mile — the exact, OS-specific fix command.
+- **[tfdrift-falco](https://github.com/higakikeita/tfdrift-falco)** proves the change: declared state, observed state, and runtime events, tied together as reconstructable evidence.
+- **[remedify](https://github.com/higakikeita/remedify)** decides the fix: the exact, OS-specific remediation plan — and verifies afterwards whether the finding actually closed.
+- **whyq** explains the reason: why a change or vulnerability is a problem, and why the chosen fix is the fix, in a form a human can accept or challenge.
 
-whyq deliberately does **not** re-implement OS-package remediation. When a finding is an OS-package vulnerability, its `修正` field hands off to remedify. whyq stays the cross-tool *understanding* layer; remedify owns vuln→fix. The `--format json` output is shaped so remedify (and CI) can consume it directly.
+### What whyq deliberately does not do
+
+- **No new detection.** Scanners and tfdrift-falco detect; whyq reads the artifact they left behind.
+- **No severity re-judgement.** Severity is quoted from the input, not recomputed here. Prioritization belongs to the detection/decision side.
+- **No fix commands.** The `修正` field hands off to remedify (OS packages today; the rest is being aligned to the same hand-off). remedify owns vuln→fix, including post-fix verification — whyq explains any residual findings that verification leaves behind.
+- **No parser land-grab.** Ten input formats are enough to prove the grammar. New parsers are frozen unless they deepen the explanation; depth of *why* (impact, preconditions, what remains unknown) is the metric now, not tool count.
+
+Every claim in an explanation must trace back to a fact in the input artifact. What the artifact cannot establish, whyq says is unknown — it does not fill the gap with plausible prose. The deterministic half (parse, quoted severity, hand-off, references) never touches the LLM; only the prose is model-generated, and only when you opt in.
 
 ## Why not k8sgpt / HolmesGPT?
 
