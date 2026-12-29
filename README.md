@@ -27,7 +27,7 @@ $ whyq explain scan.json
           (3.0.2-0ubuntu1.18) is available, so this is actionable now.
   確認:   Confirm libssl3 is actually reachable in your runtime path, and check
           whether the installed version is really in use.
-  修正:   remedify <scan.json>   (OS-package remediation is remedify's job)
+  修正:   remedify <scan.json>   (remediation is remedify's decision)
   参考:   https://avd.aquasec.com/nvd/cve-2024-6119
 ```
 
@@ -52,8 +52,10 @@ with evidence        deterministically        why this fix,
 
 - **No new detection.** Scanners and tfdrift-falco detect; whyq reads the artifact they left behind.
 - **No severity re-judgement.** Severity is quoted from the input, not recomputed here. Prioritization belongs to the detection/decision side.
-- **No fix commands.** The `修正` field hands off to remedify (OS packages today; the rest is being aligned to the same hand-off). remedify owns vuln→fix, including post-fix verification — whyq explains any residual findings that verification leaves behind.
+- **No fix commands.** The `修正` field hands vulnerabilities off to remedify and states an acceptance condition for everything else. remedify owns vuln→fix, including post-fix verification — whyq explains any residual findings that verification leaves behind.
 - **No parser land-grab.** Ten input formats are enough to prove the grammar. New parsers are frozen unless they deepen the explanation; depth of *why* (impact, preconditions, what remains unknown) is the metric now, not tool count.
+
+Severity is quoted, not re-judged: JSON carries `severity_raw` and `severity_source` (`input` / `derived` / `absent`). Derived values (terraform action, k8s reason, CloudTrail risk, committed secret) are marked `(derived)` in text output, and a missing severity is `UNKNOWN`, never an invented default.
 
 Every claim in an explanation must trace back to a fact in the input artifact. What the artifact cannot establish, whyq says is unknown — it does not fill the gap with plausible prose. The deterministic half (parse, quoted severity, hand-off, references) never touches the LLM; only the prose is model-generated, and only when you opt in.
 
