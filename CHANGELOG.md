@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed
+- Role redefinition: whyq explains the reason; tfdrift-falco proves the
+  change, remedify decides (and verifies) the fix. The `修正` field is now
+  a hand-off (`delegate: remedify` for all vulnerabilities) or an
+  acceptance condition — whyq no longer emits its own fix commands
+  (app-dependency pin, `terraform apply`).
+- Severity provenance: `severity_raw` / `severity_source`
+  (input / derived / absent) in JSON; derived values marked `(derived)`
+  in text/markdown; missing severity (e.g. Checkov) is `UNKNOWN`
+  instead of an invented `MEDIUM` default.
+
 ### Added
 - Terraform plan parser (`terraform show -json`): translates a noisy plan into
   what will actually happen and which parts are dangerous. Actions map to
