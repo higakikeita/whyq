@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- Explanation-quality eval set (`eval/cases.json`, 10 cases — one per
+  parser) and runner (`eval/run_eval.py`): scores why/check elements,
+  fix hand-off type, severity provenance, and absence of invented
+  commands. Template explainer is pinned at full coverage by tests;
+  `--llm` scores LLM prose on the same cases.
+
 ### Changed
 - Role redefinition: whyq explains the reason; tfdrift-falco proves the
   change, remedify decides (and verifies) the fix. The `修正` field is now

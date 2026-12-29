@@ -152,6 +152,7 @@ Adding a format is a parser plus a detector — the normalized finding and every
 
 ```bash
 python3 -m unittest discover tests -v
+python3 eval/run_eval.py   # explanation-quality set (10 cases, offline)
 ```
 
 The deterministic core is pinned by regression tests; the LLM layer is mocked. See [`tests/`](tests/).
