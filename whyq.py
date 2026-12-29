@@ -38,7 +38,7 @@ import json
 import os
 import sys
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 
