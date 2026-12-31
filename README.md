@@ -99,7 +99,7 @@ whyq explain scan.json --llm anthropic          # uses $ANTHROPIC_API_KEY
 whyq explain scan.json --llm ollama:llama3.2     # fully local, no key
 ```
 
-The deterministic half — parse, severity, fix command, references — never touches the LLM and is regression-tested. Only the prose is model-generated. That keeps the audit trail intact ("the deterministic tool computes, the AI explains").
+The deterministic half — parse, quoted severity, hand-off, references — never touches the LLM and is regression-tested. Only the prose is model-generated. That keeps the audit trail intact ("the deterministic tool computes, the AI explains").
 
 ## Use it from an AI agent (MCP)
 
@@ -152,7 +152,7 @@ Adding a format is a parser plus a detector — the normalized finding and every
 
 ```bash
 python3 -m unittest discover tests -v
-python3 eval/run_eval.py   # explanation-quality set (10 cases, offline)
+python3 eval/run_eval.py   # explanation-quality set (16 cases, offline)
 ```
 
 The deterministic core is pinned by regression tests; the LLM layer is mocked. See [`tests/`](tests/).
