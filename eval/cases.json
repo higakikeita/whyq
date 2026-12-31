@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Explanation-quality set (issue #3): one representative finding per parser. Each case names the elements a good explanation must contain. Parser count is frozen; depth of why is the metric.",
+  "note": "Explanation-quality set (issue #3): one representative finding per parser, plus branch cases (misconfiguration, no-fix vulnerability, drift, root login, low-severity/informational) where the explanation must change shape. Each case names the elements a good explanation must contain. Parser count is frozen; depth of why is the metric.",
   "cases": [
     {"example": "trivy.json", "id": "CVE-2024-6119",
      "why_any": ["fixed version", "actionable"],
@@ -41,6 +41,30 @@
     {"example": "checkov.json", "id": "CKV_AWS_18",
      "why_any": ["insecure", "exploitable"],
      "check_any": ["exposed", "untrusted"],
-     "fix_type": "acceptance", "severity_source": "absent"}
+     "fix_type": "acceptance", "severity_source": "absent"},
+    {"example": "trivy.json", "id": "DS002",
+     "why_any": ["Misconfigurations", "regardless of any CVE"],
+     "check_any": ["USER", "non root"],
+     "fix_type": "acceptance", "severity_source": "input"},
+    {"example": "trivy.json", "id": "CVE-2023-45853",
+     "why_any": ["no fix is published", "mitigation"],
+     "check_any": ["reachable", "actually"],
+     "fix_type": "delegate", "severity_source": "input"},
+    {"example": "terraform-plan.json", "id": "aws_iam_role.ci",
+     "why_any": ["drift", "out-of-band"],
+     "check_any": ["codify", "revert to code"],
+     "fix_type": "acceptance", "severity_source": "derived"},
+    {"example": "cloudtrail.json", "id": "ConsoleLogin",
+     "why_any": ["ROOT", "root activity"],
+     "check_any": ["authorized", "compromised"],
+     "fix_type": "response", "severity_source": "derived"},
+    {"example": "cloudtrail.json", "id": "GetObject",
+     "why_any": ["called GetObject", "s3.amazonaws.com"],
+     "check_any": ["authorized", "change ticket"],
+     "fix_type": "response", "severity_source": "derived"},
+    {"example": "k8s-events.json", "id": "Pulled",
+     "why_any": ["informational", "usually fine"],
+     "check_any": ["No action", "expected"],
+     "fix_type": "response", "severity_source": "derived"}
   ]
 }
