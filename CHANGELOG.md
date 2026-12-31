@@ -5,8 +5,8 @@
 ## [0.2.0] - 2026-12-29
 
 ### Added
-- Explanation-quality eval set (`eval/cases.json`, 10 cases — one per
-  parser) and runner (`eval/run_eval.py`): scores why/check elements,
+- Explanation-quality eval set (`eval/cases.json`, 16 cases — one representative
+  per parser plus branch cases) and runner (`eval/run_eval.py`): scores why/check elements,
   fix hand-off type, severity provenance, and absence of invented
   commands. Template explainer is pinned at full coverage by tests;
   `--llm` scores LLM prose on the same cases.
@@ -37,7 +37,7 @@
 - Grype (`grype -o json`) and OSV-Scanner (`osv-scanner --format json`) parsers:
   both are vulnerability scanners, so they share Trivy's `vulnerability` finding
   and the same remedify hand-off. Each match is flagged OS-package (delegates to
-  remedify) vs app-dependency (whyq suggests the version pin directly).
+  remedify) vs app-dependency (both hand off to remedify; see Changed above).
 - Kubernetes events parser (`kubectl get events -o json`): translates the
   cluster's own event stream. Event type + reason drive severity, and known-bad
   reasons (BackOff, OOMKilling, FailedScheduling, …) escalate to HIGH with a
@@ -54,7 +54,8 @@
   rotate-then-purge-history.
 - Checkov parser (`checkov -o json`): failed IaC checks, reusing the
   `misconfiguration` finding. Only `failed_checks` become findings; the
-  `guideline` URL becomes the reference; missing severity defaults to MEDIUM.
+  `guideline` URL becomes the reference; missing severity is UNKNOWN
+  (see Changed above).
   Accepts a single framework result or a list of them.
 
 With this, whyq spans ten tools across scan / runtime / IaC / cluster /
